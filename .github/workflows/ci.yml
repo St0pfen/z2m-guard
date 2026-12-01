@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - name: Build (amd64)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true
@@ -60,7 +60,7 @@ jobs:
       # could ever turn the mode on. Both sides are checked here — the plain image
       # must refuse the flag, the proxy image must open the listener.
       - name: Build (amd64, FEATURES=proxy)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true
