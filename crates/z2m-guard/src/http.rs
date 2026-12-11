@@ -62,6 +62,11 @@ struct OkResponse {
 /// answers 408 (not 500) so a timeout stays distinguishable from a broken handler.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Suppression window used when the caller omits `window_s` or sends `0`.
+const DEFAULT_WINDOW_S: u64 = 120;
+/// Upper bound on a caller-chosen window: longer would swallow a real outage.
+const MAX_WINDOW_S: u64 = 3600;
+
 pub fn router(state: AppState) -> Router {
     with_limits(
         Router::new()
@@ -160,7 +165,14 @@ async fn restart_intent(
         }
     };
 
-    let window_s = body.window_s.unwrap_or(120).clamp(1, 3600);
+    // `0` means "unset" (a caller rendering an empty template variable), not
+    // "one second": clamping it up would open a window that has already expired
+    // by the time the restart lands, so the intent would be escalated as an
+    // outage. Explicit positive values are honoured, capped at one hour.
+    let window_s = match body.window_s {
+        None | Some(0) => DEFAULT_WINDOW_S,
+        Some(n) => n.min(MAX_WINDOW_S),
+    };
     let reason = body.reason.unwrap_or_else(|| "manual".to_string());
 
     if state
@@ -257,6 +269,40 @@ mod tests {
         assert_eq!(status, StatusCode::ACCEPTED);
         match rx.try_recv() {
             Ok(Command::PriorSignal { window_ms, .. }) => assert_eq!(window_ms, 120_000),
+            other => panic!("expected PriorSignal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_zero_window_falls_back_to_default() {
+        // A caller that renders an unset template variable sends `window_s: 0`.
+        // Clamping `0` to `1` would open a one-second window that has already
+        // expired when the restart completes, so the intent would be escalated
+        // as an outage — the exact false alarm the guard exists to prevent.
+        let (app, mut rx) = app_token(Some("t"));
+        let status = post_intent(app, "t", Body::from(r#"{"window_s":0}"#)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        match rx.try_recv() {
+            Ok(Command::PriorSignal { window_ms, .. }) => assert_eq!(window_ms, 120_000),
+            other => panic!("expected PriorSignal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_window_is_honoured_and_capped() {
+        let (app, mut rx) = app_token(Some("t"));
+        let status = post_intent(app, "t", Body::from(r#"{"window_s":45}"#)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        match rx.try_recv() {
+            Ok(Command::PriorSignal { window_ms, .. }) => assert_eq!(window_ms, 45_000),
+            other => panic!("expected PriorSignal, got {other:?}"),
+        }
+
+        let (app, mut rx) = app_token(Some("t"));
+        let status = post_intent(app, "t", Body::from(r#"{"window_s":99999}"#)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        match rx.try_recv() {
+            Ok(Command::PriorSignal { window_ms, .. }) => assert_eq!(window_ms, 3_600_000),
             other => panic!("expected PriorSignal, got {other:?}"),
         }
     }
