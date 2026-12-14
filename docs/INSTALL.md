@@ -269,7 +269,10 @@ curl -X POST http://172.22.1.51:8089/v1/restart-intent \
 ```
 
 The window is a deadline, never open-ended: after `window_s` the guard is back to
-alarming normally even if nothing happened.
+alarming normally even if nothing happened. An absent `window_s` — or an explicit
+`0`, which is what an unset template variable renders to — opens the 120 s default;
+it is never shortened to something the restart would outlive. Positive values are
+capped at 3600 s.
 
 ## Variant B — static binary + systemd
 

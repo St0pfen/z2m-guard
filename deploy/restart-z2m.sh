@@ -11,6 +11,11 @@ set -euo pipefail
 GUARD_URL="${Z2M_GUARD_URL:-http://172.22.1.51:8089}"
 TOKEN="${Z2M_GUARD_HTTP_TOKEN:?set Z2M_GUARD_HTTP_TOKEN}"
 WINDOW="${1:-180}"
+# `0` (or a non-numeric argument) means "unset": fall back to our own default
+# instead of announcing a window the restart would already outlive.
+case "$WINDOW" in
+  '' | *[!0-9]* | 0 | 00*) WINDOW=180 ;;
+esac
 COMPOSE_FILE="${COMPOSE_FILE:-$HOME/docker/home-assistent/docker-compose.yaml}"
 
 echo "== announcing planned restart (window ${WINDOW}s)"
