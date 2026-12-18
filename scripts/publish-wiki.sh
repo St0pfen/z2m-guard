@@ -24,11 +24,14 @@ trap 'rm -rf "$WORK"' EXIT
 [[ -d "$SRC" ]] || { echo "no wiki/ directory in $ROOT" >&2; exit 1; }
 
 echo "== checking wiki status of $REPO_SLUG"
+# The token comes from $GITHUB_TOKEN, the gh CLI or ~/.git-credentials
+# ($GIT_CREDENTIALS_FILE overrides the path); the helper fails with a clear
+# message when none is available instead of aborting inside the heredoc.
+WIKI_TOKEN="$(python3 "$ROOT/scripts/gh_token.py")" \
 python3 - "$REPO_SLUG" <<'PY'
-import json, re, sys, urllib.request
+import json, os, sys, urllib.request
 slug = sys.argv[1]
-tok = re.match(r'https://[^:]+:([^@]+)@',
-               open('/home/steffen/.git-credentials').read()).group(1)
+tok = os.environ["WIKI_TOKEN"]
 req = urllib.request.Request(f"https://api.github.com/repos/{slug}",
       headers={"Authorization": "token " + tok, "User-Agent": "publish-wiki"})
 d = json.load(urllib.request.urlopen(req, timeout=10))

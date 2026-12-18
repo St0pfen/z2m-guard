@@ -112,6 +112,17 @@ jobs:
           fi
           docker rm -f proxygate
 
+  # The wiki publish path is documented in README.md and wiki/Development.md, yet
+  # a syntactically broken regex inside its heredoc stopped scripts/publish-wiki.sh
+  # from running at all on every machine. The shell script, its token helper and
+  # the helper's failure mode are checked before the step can rot again.
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wiki publish checks
+        run: bash scripts/tests/test-wiki-publish.sh
+
   # rust-version in Cargo.toml is a promise, not a comment: CHANGELOG entries have
   # claimed MSRV 1.85 before while nothing enforced it. This job builds the locked
   # tree on exactly that toolchain (1.85 cannot run edition2024 dependencies, so a
