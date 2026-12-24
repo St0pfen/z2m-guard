@@ -69,14 +69,67 @@ fn cfg(client_id: &str) -> MqttConfig {
     }
 }
 
-fn wait_for_port() {
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", PORT)).is_ok() {
+/// One bounded MQTT handshake attempt: `true` only when the broker answers with a
+/// CONNACK. A socket that merely accepts TCP never reaches this — and that bare
+/// acceptance is exactly what made the in-container `mosquitto_pub` die with
+/// "Bad file descriptor" (mosquitto 2.x prints that for a port it cannot reach).
+async fn mqtt_handshake_once(probe: &MqttConfig) -> bool {
+    let (client, mut eventloop) = match connect(probe) {
+        Ok(pair) => pair,
+        Err(_) => return false,
+    };
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(250), eventloop.poll()).await {
+            Ok(Ok(Event::Incoming(Packet::ConnAck(_)))) => {
+                drop(client);
+                return true;
+            }
+            Ok(Ok(_)) => continue,
+            Ok(Err(_)) | Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// The broker is ready once it completes an MQTT handshake — not when its port
+/// merely accepts a connection. Gating on this makes `broker_contract` deterministic.
+async fn wait_for_broker() {
+    let probe = cfg("z2m-guard-it-ready");
+    for _ in 0..75 {
+        if mqtt_handshake_once(&probe).await {
             return;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    panic!("broker port never opened");
+    panic!("broker never became ready");
+}
+
+/// A TCP listener that never speaks MQTT must not be mistaken for a ready broker.
+/// This is the race behind the flaky `broker_contract`: the host-side port starts
+/// accepting before the broker answers, so a socket-only check passes while the
+/// in-container `mosquitto_pub` still fails. Readiness has to be proven at the
+/// MQTT layer, not at the socket.
+#[tokio::test]
+async fn tcp_open_is_not_broker_ready() {
+    let listener =
+        std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind an ephemeral listener");
+    let port = listener
+        .local_addr()
+        .expect("listener has a local address")
+        .port();
+    // Hold the listener for the whole test: connects land in the accept backlog,
+    // so TCP succeeds while nothing ever answers at the MQTT layer.
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(),
+        "the probe target must accept TCP"
+    );
+    let mut probe = cfg("z2m-guard-it-probe");
+    probe.url = format!("mqtt://127.0.0.1:{port}");
+    assert!(
+        !mqtt_handshake_once(&probe).await,
+        "a bare TCP listener must not count as a ready broker"
+    );
 }
 
 /// Publishes with the broker's own client — removes our publisher from the
@@ -102,7 +155,7 @@ async fn broker_contract() {
         return;
     }
     start_broker();
-    wait_for_port();
+    wait_for_broker().await;
 
     // --- Phase 1: retained bridge state reaches a late subscriber -----------
     let sub_cfg = cfg("z2m-guard-it-sub");
