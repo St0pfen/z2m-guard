@@ -31,6 +31,7 @@ pub enum Command {
     /// either way, so it stays visible in the default build.
     #[allow(dead_code)]
     ContainerDie {
+        name: String,
         exit_code: i32,
     },
     /// Internal: stop the runtime cleanly (SIGINT).

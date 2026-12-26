@@ -165,10 +165,10 @@ async fn main() -> Result<()> {
         tokio::spawn(async move {
             let stdin = tokio::io::stdin();
             guard_docker::read_events(tokio::io::BufReader::new(stdin), |event| {
-                if let guard_docker::ContainerEvent::Die { exit_code, .. } = event {
+                if let guard_docker::ContainerEvent::Die { name, exit_code } = event {
                     let tx = events_tx.clone();
                     tokio::spawn(async move {
-                        let _ = tx.send(Command::ContainerDie { exit_code }).await;
+                        let _ = tx.send(Command::ContainerDie { name, exit_code }).await;
                     });
                 }
             })

@@ -26,6 +26,10 @@ attribution_window_ms = 30000
 prior_window_ms = 120000
 # Housekeeping tick, so windows expire even without broker traffic.
 tick_ms = 1000
+# Docker container whose exit events may explain a bridge outage. Required
+# (non-empty) when running with --docker-events-stdin; other containers' die
+# events are ignored.
+container_name = "zigbee2mqtt"
 
 [homeassistant]
 discovery_prefix = "homeassistant"

@@ -359,6 +359,11 @@ ExecStart=/bin/bash -c 'exec docker events \
   --config /etc/z2m-guard/config.toml --docker-events-stdin'
 ```
 
+Only exit events from the container named in `guard.container_name` (default
+`zigbee2mqtt`) are accepted as attribution; die events from any other container are
+ignored (logged at debug). The name must be non-empty when `--docker-events-stdin`
+is used, so an unfiltered `docker events` stream cannot claim a planned restart.
+
 `docker events` keeps running as long as the pipe is open; if it exits, systemd
 restarts the unit. Without this wiring the guard still works — planned restarts are
 then attributed solely by the intent endpoint.
