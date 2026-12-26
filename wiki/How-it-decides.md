@@ -29,13 +29,21 @@ Transitions, exactly:
 | From | Input | To |
 |---|---|---|
 | `idle` | bridge offline | `suspect` |
-| `suspect` | bridge online within grace | `idle` |
-| `suspect` | grace deadline reached | `outage_confirmed` |
-| `idle` / `suspect` | prior signal, or container exit 0 | `planned` |
+| `suspect` | bridge online within grace | `settling` (emits `restart_suppressed`, suppresses until `t+settle`) |
+| `suspect` | grace deadline reached while still offline | `outage_confirmed` |
+| any state | prior signal | `planned` |
+| `idle` / `settling` | bridge offline + container exit 0 within attribution window | `planned` |
 | `planned` | bridge offline | `planned` |
 | `planned` | bridge online | `settling` |
+| `planned` | announced window expires while still offline | `suspect` |
+| `planned` | announced window expires while bridge is online | `idle` |
+| `settling` | bridge online | `settling` (deadline refreshed) |
 | `settling` | settle deadline reached | `idle` |
-| `settling` | bridge offline again | `outage_confirmed` |
+| `settling` | bridge offline again | `suspect` (fresh grace window) |
+| `outage_confirmed` | bridge online | `settling` |
+
+The transitions are locked by the table-driven tests in
+`crates/guard-core/tests/state_table.rs`.
 
 ## Two timelines
 
