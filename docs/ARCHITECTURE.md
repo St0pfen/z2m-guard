@@ -55,13 +55,21 @@ a documented, feature-gated option for later.
 | From | Input | To | Suppression |
 |---|---|---|---|
 | Idle | bridge offline | Suspect | on until `t+grace` |
-| Suspect | bridge online within grace | Idle | off |
-| Suspect | grace deadline | OutageConfirmed | off (alarm passes) |
-| Idle/Suspect | prior signal / container exit 0 | Planned | on until deadline |
+| Suspect | bridge online within grace | Settling | on until `t+settle` (`RestartSuppressed` emitted) |
+| Suspect | grace deadline while still offline | OutageConfirmed | off (alarm passes) |
+| Any state | prior signal | Planned | on until announced deadline |
+| Idle / Settling | bridge offline + container exit 0 within attribution window | Planned | on until `t+prior_window` |
 | Planned | bridge offline | Planned | on |
 | Planned | bridge online | Settling | on until `t+settle` |
+| Planned | announced window expires while still offline | Suspect | on until `window_end+grace` |
+| Planned | announced window expires while bridge is online | Idle | off |
+| Settling | bridge online | Settling | on until `t+settle` (deadline refreshed) |
 | Settling | settle deadline | Idle | off |
-| Settling | bridge offline | OutageConfirmed | off |
+| Settling | bridge offline again | Suspect | on until `t+grace` (fresh attribution check) |
+| OutageConfirmed | bridge online | Settling | on until `t+settle` |
+
+The transitions are locked by the table-driven tests in
+`crates/guard-core/tests/state_table.rs`.
 
 Defaults: grace 15 s, settle 20 s, attribution window 30 s, prior window 120 s
 (180 s in the deployed config), tick 1 s.
