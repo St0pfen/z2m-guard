@@ -26,6 +26,10 @@ attribution_window_ms = 30000
 prior_window_ms = 120000
 # Housekeeping tick, so windows expire even without broker traffic.
 tick_ms = 1000
+# Sliding window for the flap detector (availability toggles).
+flap_window_ms = 60000
+# Availability toggles inside the window that count as a flap.
+flap_threshold = 3
 
 [homeassistant]
 discovery_prefix = "homeassistant"
