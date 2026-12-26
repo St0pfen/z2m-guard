@@ -66,6 +66,36 @@
   load test with a real Z2M restart (the actual storm shape) and arm64 throughput are
   still open. See `docs/PROXY.md`.
 
+### Reliability & correctness (audit pass, issues #13–#42)
+
+- **SIGTERM** is handled: as container PID 1 the guard now shuts down cleanly on
+  `docker stop`/recreate instead of ignoring SIGTERM until the runtime SIGKILLs it.
+- **Docker attribution** only trusts exit events from `guard.container_name`
+  (default `zigbee2mqtt`); another container's exit can no longer claim a planned
+  restart. Event-stream I/O errors are logged instead of ending the stream silently.
+- **Flap detector** counts real `bridge/state` transitions instead of every
+  message, so retained re-deliveries after reconnect no longer look like flaps;
+  `guard.flap_window_ms` / `guard.flap_threshold` are configurable.
+- **Startup validation** refuses a configured MQTT username without a password
+  env var instead of silently connecting anonymously; `--print-discovery` honours
+  `--config`; a dead HTTP or proxy listener terminates the daemon so the
+  orchestrator restarts it.
+- **Readiness** requires an accepted `bridge/state` SUBACK (`z2m_guard_bridge_state_subscribed`);
+  a refused subscription answers `/readyz` 503 and is retried with backoff.
+- **Metrics**: `z2m_guard_build_info{version}` exposes the running release.
+- **HA discovery**: all entities are `entity_category: diagnostic`, plus a new
+  `sensor.z2m_guard_outages` (`total_increasing`, `z2m_guard/outage_total`,
+  resynced on connect).
+- **Proxy hardening**: the CONNECT will is checked against the topic allowlist;
+  `read_packet` caps the remaining length at 4 MiB and grows its buffer as bytes
+  arrive; the relay reads each direction in its own task (cancellation-safe);
+  deduped QoS 2 publishes get a proper PUBREC/PUBCOMP exchange; upstream client
+  ids come from the session increment (no collision).
+- **Docs**: state-transition tables in `docs/ARCHITECTURE.md` and
+  `wiki/How-it-decides.md` match `Guard::step`; `deploy/Dockerfile.remote-exe`,
+  `deploy/Dockerfile.prebuilt` and the guard's Prometheus alert rules + promtool
+  tests are back in the repo.
+
 ## 0.1.2 — 2026-11-14
 
 ### Security
