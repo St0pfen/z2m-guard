@@ -28,11 +28,7 @@ pub async fn run(
     mut rx: mpsc::Receiver<Command>,
 ) -> Result<()> {
     let mqtt_cfg = cfg.mqtt_config();
-    let meta = HaMeta {
-        discovery_prefix: cfg.homeassistant.discovery_prefix.clone(),
-        device_name: cfg.homeassistant.device_name.clone(),
-        ..HaMeta::default()
-    };
+    let meta = cfg.ha_meta();
     let start = Instant::now();
     let mut guard = Guard::new(cfg.timings());
     let mut flap = FlapDetector::new(FLAP_WINDOW_MS, FLAP_THRESHOLD);

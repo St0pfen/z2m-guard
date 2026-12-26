@@ -14,7 +14,6 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use guard_ha::HaMeta;
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
@@ -47,13 +46,6 @@ struct Cli {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    if cli.print_discovery {
-        for d in guard_ha::all(&HaMeta::default()) {
-            println!("=== {}\n{}", d.topic, d.payload);
-        }
-        return Ok(());
-    }
-
     // Checked before anything binds: failing after the listener is up produced
     // "Address already in use" when a second instance was started, which hid the
     // actual reason.
@@ -71,6 +63,15 @@ async fn main() -> Result<()> {
 
     let cfg = Config::load(cli.config.as_deref())?;
     cfg.validate()?;
+
+    // Config is loaded and validated first so the printed payloads match what
+    // the daemon publishes (and bad config keys fail here, not at runtime).
+    // Only the broker connection is skipped.
+    if cli.print_discovery {
+        print!("{}", discovery_listing(&cfg));
+        return Ok(());
+    }
+
     let metrics = Arc::new(Metrics::new());
     let (tx, rx) = mpsc::channel::<Command>(16);
 
@@ -183,4 +184,38 @@ async fn main() -> Result<()> {
     runtime::run(cfg, metrics, rx).await?;
     server.abort();
     Ok(())
+}
+
+fn discovery_listing(cfg: &Config) -> String {
+    guard_ha::all(&cfg.ha_meta())
+        .iter()
+        .map(|d| format!("=== {}\n{}\n", d.topic, d.payload))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_listing_uses_homeassistant_config() {
+        let mut cfg = Config::default();
+        cfg.homeassistant.discovery_prefix = "ha".to_string();
+        cfg.homeassistant.device_name = "Zigbee Watch".to_string();
+
+        let out = discovery_listing(&cfg);
+
+        assert!(
+            out.contains("=== ha/binary_sensor/z2m_guard/suppress/config"),
+            "custom prefix must be used in topics:\n{out}"
+        );
+        assert!(
+            out.contains("\"name\":\"Zigbee Watch\""),
+            "custom device name must be used in payloads:\n{out}"
+        );
+        assert!(
+            !out.contains("=== homeassistant/"),
+            "default prefix must not appear when overridden:\n{out}"
+        );
+    }
 }

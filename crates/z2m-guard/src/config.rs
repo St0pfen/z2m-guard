@@ -212,6 +212,14 @@ impl Config {
         std::env::var(&self.http.token_env).ok()
     }
 
+    pub fn ha_meta(&self) -> guard_ha::HaMeta {
+        guard_ha::HaMeta {
+            discovery_prefix: self.homeassistant.discovery_prefix.clone(),
+            device_name: self.homeassistant.device_name.clone(),
+            ..guard_ha::HaMeta::default()
+        }
+    }
+
     pub fn mqtt_config(&self) -> guard_mqtt::MqttConfig {
         guard_mqtt::MqttConfig {
             url: self.mqtt.url.clone(),
