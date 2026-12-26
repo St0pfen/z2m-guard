@@ -140,6 +140,18 @@ for `linux/amd64` + `linux/arm64`, and opens a **draft** release with every
 artifact attached. Local `dist/` output stays useful for the reference host —
 the pipeline is what publishes.
 
+**Trap: `denied: permission_denied: write_package` at the image push.** The
+`GITHUB_TOKEN` carries `packages: write`, the login succeeds, and the push is
+still refused when the package does not list this repository under *Manage
+Actions access* (package page → settings; owner-only, **no REST/GraphQL API**).
+Fix once by hand: package `z2m-guard` → *Manage Actions access* → add
+`St0pfen/z2m-guard` with role **Write**. Alternative without the UI grant: store
+a classic PAT with `write:packages` as repository secret `GHCR_TOKEN` — the
+workflow prefers it over `GITHUB_TOKEN`. When the image job is the only red one,
+the draft release is skipped too (`needs: [build, sbom, image]`); the musl
+binaries and the SBOM in that run are still valid and can be attached by hand
+from the run artifacts.
+
 Creating or editing files under `.github/workflows/` requires a token with the
 `workflow` scope. Without it the contents API answers 404 and `git push` is
 rejected with a misleading message; that is a scope problem, not a path problem.

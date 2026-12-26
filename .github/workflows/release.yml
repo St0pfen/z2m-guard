@@ -93,7 +93,13 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          # GITHUB_TOKEN can only push while the package grants this repository
+          # write under "Manage Actions access" (package settings, no API).
+          # Without that grant the push dies with "denied: write_package"; a
+          # classic PAT with write:packages in the GHCR_TOKEN secret is the
+          # fallback. If neither works, the login itself still succeeds — the
+          # error only shows up at the push step.
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Image metadata
         id: meta
         uses: docker/metadata-action@v5
