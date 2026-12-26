@@ -48,14 +48,63 @@ pre-restart signal or container events, and publishes:
 to a deadline, and an outage nobody asked for escalates after 15 s instead of being
 swallowed. Proven by property tests over random input sequences.
 
-## Deploy
+## Install
 
-Step-by-step guide: **`docs/INSTALL.md`** — compose variant, systemd variant, HA
-entities, ACL, monitoring, troubleshooting, and why HACS/the Marketplace cannot
-install this.
+You do not need a Rust toolchain to run this. Every tagged release publishes
+static musl binaries (`x86_64` and `aarch64`), a CycloneDX SBOM, the licence
+texts and a multi-arch image (`linux/amd64` + `linux/arm64`) —
+<https://github.com/St0pfen/z2m-guard/releases>. This tree can also be built
+from source; both paths end in the same `z2m-guard --config …` process.
+
+### From a release
+
+Binary (here `x86_64`; on arm64 substitute `aarch64`):
+
+```bash
+VERSION=0.1.3
+BASE="https://github.com/St0pfen/z2m-guard/releases/download/v${VERSION}"
+BIN="z2m-guard-${VERSION}-x86_64-unknown-linux-musl"
+curl -fsSLO "$BASE/$BIN" && curl -fsSLO "$BASE/$BIN.sha256"
+sha256sum -c "$BIN.sha256"            # run in the directory you downloaded into
+install -m 0755 "$BIN" /usr/local/bin/z2m-guard
+z2m-guard --version                   # z2m-guard 0.1.3
+```
+
+Config and secrets are the same as for a source build: `config.toml` from
+`config/example.toml`, `Z2M_GUARD_MQTT_PASSWORD` and `Z2M_GUARD_HTTP_TOKEN` in
+the environment — `docs/INSTALL.md` (Variant B) walks through systemd and the
+broker ACL.
+
+Container image (public, no registry login needed):
+
+```bash
+docker pull ghcr.io/st0pfen/z2m-guard:0.1.3
+```
+
+Point `image:` in `deploy/docker-compose.snippet.yml` at it instead of
+`z2m-guard:local`, or build that tag yourself from this tree:
 
 ```bash
 docker build -t z2m-guard:local .
+```
+
+Pin the full version in production — `:latest` moves, and the image tags are
+per release.
+
+### From source
+
+```bash
+docker build -t z2m-guard:local .    # source build in-container
+```
+
+Or a static musl binary (`Build & release` below). Step-by-step guide for both
+paths: **`docs/INSTALL.md`** — compose variant, systemd variant, HA entities,
+ACL, monitoring, troubleshooting, and why HACS/the Marketplace cannot install
+this.
+
+## Deploy
+
+```bash
 # service definition: deploy/docker-compose.snippet.yml
 # config:             config/example.toml
 # HA package:         deploy/homeassistant/z2m_guard.yaml
