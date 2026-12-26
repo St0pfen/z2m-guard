@@ -114,7 +114,7 @@ Full checklist: `docs/RELEASE.md`. Internals and the decisions behind them:
 - [x] M2 — MQTT + Home Assistant discovery
 - [x] M3 — attribution (pre-restart signal, docker events parser) + deployment
 - [x] M4 — static musl artifacts, SBOM, multi-arch image, docs, release pipeline
-- [ ] M5 — optional proxy mode
+- [x] M5 — optional proxy mode (implemented, measured, not enabled in production — see Limitations)
 
 ## Contributing
 
