@@ -19,6 +19,9 @@ pub const CONNECT: u8 = 1;
 pub const CONNACK: u8 = 2;
 pub const PUBLISH: u8 = 3;
 pub const PUBACK: u8 = 4;
+pub const PUBREC: u8 = 5;
+pub const PUBREL: u8 = 6;
+pub const PUBCOMP: u8 = 7;
 pub const SUBSCRIBE: u8 = 8;
 pub const SUBACK: u8 = 9;
 pub const PINGREQ: u8 = 12;
@@ -307,17 +310,42 @@ pub fn build_connack(level: u8, session_present: bool, code: u8) -> Vec<u8> {
     out
 }
 
-pub fn build_puback(level: u8, packet_id: u16) -> Vec<u8> {
+fn build_ack(kind: u8, level: u8, packet_id: u16) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(&packet_id.to_be_bytes());
     if level == 5 {
         v.push(0); // reason code: success
         v.push(0); // empty properties
     }
-    let mut out = vec![PUBACK << 4];
+    let mut out = vec![kind << 4];
     put_remaining_len(&mut out, v.len());
     out.extend_from_slice(&v);
     out
+}
+
+pub fn build_puback(level: u8, packet_id: u16) -> Vec<u8> {
+    build_ack(PUBACK, level, packet_id)
+}
+
+pub fn build_pubrec(level: u8, packet_id: u16) -> Vec<u8> {
+    build_ack(PUBREC, level, packet_id)
+}
+
+pub fn build_pubcomp(level: u8, packet_id: u16) -> Vec<u8> {
+    build_ack(PUBCOMP, level, packet_id)
+}
+
+/// Packet id of a PUBREL; the fixed-header flags must be 0b0010 as required by
+/// the spec. Anything else is not a packet we can complete locally.
+pub fn parse_pubrel(packet: &[u8]) -> Option<u16> {
+    if packet_type(packet) != PUBREL || packet[0] & 0x0f != 0x02 {
+        return None;
+    }
+    let b = body(packet);
+    if b.len() < 2 {
+        return None;
+    }
+    Some(u16::from_be_bytes([b[0], b[1]]))
 }
 
 pub fn build_suback(level: u8, packet_id: u16, codes: &[u8]) -> Vec<u8> {
@@ -572,5 +600,11 @@ mod tests {
         assert_eq!(build_connack(5, false, 0).len(), 5); // + properties
         assert_eq!(build_puback(4, 9).len(), 4);
         assert_eq!(build_puback(5, 9).len(), 6);
+        assert_eq!(build_pubrec(4, 9)[0], PUBREC << 4);
+        assert_eq!(build_pubrec(5, 9).len(), 6);
+        assert_eq!(build_pubcomp(4, 9), vec![PUBCOMP << 4, 2, 0, 9]);
+        assert_eq!(build_pubcomp(5, 9).len(), 6);
+        assert_eq!(parse_pubrel(&[0x62, 0x02, 0x00, 0x09]), Some(9));
+        assert_eq!(parse_pubrel(&[0x60, 0x02, 0x00, 0x09]), None);
     }
 }
