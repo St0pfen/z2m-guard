@@ -29,8 +29,9 @@ silent, while an unexplained `docker stop` still escalates after **15.5 s**.
 | `binary_sensor.z2m_guard_suppress` | `on` while a suppression window is open |
 | `sensor.z2m_guard_state` | `idle` · `suspect` · `planned` · `settling` · `outage_confirmed` |
 | `sensor.z2m_guard_last_restart` | duration of the last suppressed outage, in seconds |
+| `sensor.z2m_guard_outages` | total unattributed outages that escalated |
 
-All three arrive through **MQTT discovery** — there is no integration to install,
+All four are diagnostic entities and arrive through **MQTT discovery** — there is no integration to install,
 and nothing to configure in the Home Assistant UI.
 
 ## Quick start

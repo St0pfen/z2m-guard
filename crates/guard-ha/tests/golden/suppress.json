@@ -16,6 +16,7 @@
     "name": "Z2M Guard",
     "sw_version": "0.1.2"
   },
+  "entity_category": "diagnostic",
   "icon": "mdi:shield-sync",
   "name": "Restart window",
   "origin": {

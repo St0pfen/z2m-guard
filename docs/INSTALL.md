@@ -2,7 +2,7 @@
 
 z2m-guard is a standalone service, not a Home Assistant integration. It subscribes
 to one retained MQTT topic, decides whether Zigbee2MQTT's outage was planned, and
-publishes its verdict — plus three Home Assistant entities via MQTT discovery.
+publishes its verdict — plus four Home Assistant entities via MQTT discovery.
 Nothing is installed into Home Assistant itself.
 
 ```
@@ -10,8 +10,8 @@ docker compose up ──► zigbee2mqtt recreated ──► all 103 entities "un
                                                         │
 z2m-guard ── hears zigbee2mqtt/bridge/state ────────────┘
           ── knows a restart was announced ──► suppresses the alarm window
-          ── publishes z2m_guard/{state,suppress,last_restart}
-          ── Home Assistant shows the three entities
+          ── publishes z2m_guard/{state,suppress,last_restart,outage_total}
+          ── Home Assistant shows the four diagnostic entities
 ```
 
 What it needs: an MQTT broker, a Z2M instance publishing `zigbee2mqtt/bridge/state`,
@@ -35,7 +35,7 @@ privileged mode, no host ports.
 |---|---|
 | MQTT broker (Mosquitto etc.) | transport for everything the guard does |
 | Zigbee2MQTT ≥ 1.34 with `homeassistant: true` | publishes `zigbee2mqtt/bridge/state`, retained |
-| Home Assistant with the MQTT integration | creates the three entities from discovery |
+| Home Assistant with the MQTT integration | creates the four entities from discovery |
 | Docker + Compose (variant A) or a Linux host with systemd (variant B) | runs the process |
 | A free address in the broker's network | the guard only talks to the broker and to Prometheus |
 
@@ -187,8 +187,9 @@ Then look at the broker, not at the logs — this is what Home Assistant will re
 ```bash
 mosquitto_sub -h <broker> -u <user> -P '<password>' \
   -t 'homeassistant/+/z2m_guard/+/config' -v
-# three discovery configs: binary_sensor/z2m_guard/suppress,
-#                          sensor/z2m_guard/state, sensor/z2m_guard/last_restart
+# four discovery configs: binary_sensor/z2m_guard/suppress,
+#                         sensor/z2m_guard/state, sensor/z2m_guard/last_restart,
+#                         sensor/z2m_guard/outage
 ```
 
 A `NotAuthorized` in the log means the ACL or the password is wrong, not the tool.
@@ -201,6 +202,9 @@ configs on its own, usually within seconds:
 - `binary_sensor.z2m_guard_suppress` — `on` while a suppression window is open
 - `sensor.z2m_guard_state` — `idle` / `suspect` / `planned` / `settling` / `outage_confirmed`
 - `sensor.z2m_guard_last_restart` — duration of the last suppressed outage, in seconds
+- `sensor.z2m_guard_outages` — total unattributed outages that escalated (`total_increasing`, `z2m_guard/outage_total`); resynced from the in-memory counter on connect
+
+All four entities are filed under the **Diagnostic** category (`entity_category: diagnostic`).
 
 They appear under **Settings → Devices & services → MQTT → Z2M Guard**. If they do
 not appear: check that Home Assistant's MQTT integration uses the same broker and
@@ -524,7 +528,7 @@ Removal leaves retained discovery payloads behind — Home Assistant keeps showi
 `unavailable` entities. Clear them explicitly:
 
 ```bash
-for t in binary_sensor/z2m_guard/suppress sensor/z2m_guard/state sensor/z2m_guard/last_restart; do
+for t in binary_sensor/z2m_guard/suppress sensor/z2m_guard/state sensor/z2m_guard/last_restart sensor/z2m_guard/outage; do
   mosquitto_pub -h <broker> -u <user> -P '<password>' -r -n -t "homeassistant/$t/config"
 done
 docker compose rm -sf z2m-guard

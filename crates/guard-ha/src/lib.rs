@@ -105,6 +105,7 @@ struct BinarySensorConfig {
     name: String,
     default_entity_id: String,
     unique_id: String,
+    entity_category: String,
     state_topic: String,
     payload_on: String,
     payload_off: String,
@@ -119,6 +120,7 @@ struct SensorConfig {
     name: String,
     default_entity_id: String,
     unique_id: String,
+    entity_category: String,
     state_topic: String,
     icon: String,
     device: Device,
@@ -144,6 +146,7 @@ pub fn suppress_sensor(meta: &HaMeta) -> Discovery {
         name: "Restart window".to_string(),
         default_entity_id: "binary_sensor.z2m_guard_suppress".to_string(),
         unique_id: "z2m_guard_suppress".to_string(),
+        entity_category: "diagnostic".to_string(),
         state_topic: format!("{NAMESPACE}/suppress"),
         payload_on: "ON".to_string(),
         payload_off: "OFF".to_string(),
@@ -164,6 +167,7 @@ pub fn state_sensor(meta: &HaMeta) -> Discovery {
         name: "State".to_string(),
         default_entity_id: "sensor.z2m_guard_state".to_string(),
         unique_id: "z2m_guard_state".to_string(),
+        entity_category: "diagnostic".to_string(),
         state_topic: format!("{NAMESPACE}/state"),
         icon: "mdi:state-machine".to_string(),
         device: meta.device(),
@@ -188,6 +192,7 @@ pub fn last_restart_sensor(meta: &HaMeta) -> Discovery {
         name: "Last suppressed downtime".to_string(),
         default_entity_id: "sensor.z2m_guard_last_restart".to_string(),
         unique_id: "z2m_guard_last_restart".to_string(),
+        entity_category: "diagnostic".to_string(),
         state_topic: format!("{NAMESPACE}/last_restart"),
         icon: "mdi:timer-sand".to_string(),
         device: meta.device(),
@@ -206,11 +211,37 @@ pub fn last_restart_sensor(meta: &HaMeta) -> Discovery {
     }
 }
 
-/// All three discovery messages, in publish order.
+/// `sensor.z2m_guard_outages` — count of unattributed outages that escalated.
+pub fn outage_sensor(meta: &HaMeta) -> Discovery {
+    let cfg = SensorConfig {
+        name: "Outages".to_string(),
+        default_entity_id: "sensor.z2m_guard_outages".to_string(),
+        unique_id: "z2m_guard_outages".to_string(),
+        entity_category: "diagnostic".to_string(),
+        state_topic: format!("{NAMESPACE}/outage_total"),
+        icon: "mdi:alert-circle-outline".to_string(),
+        device: meta.device(),
+        origin: meta.origin(),
+        availability: availability(),
+        value_template: None,
+        unit_of_measurement: None,
+        device_class: None,
+        state_class: Some("total_increasing".to_string()),
+        json_attributes_topic: None,
+        json_attributes_template: None,
+    };
+    Discovery {
+        topic: meta.config_topic("sensor", "outage"),
+        payload: serde_json::to_string(&cfg).expect("discovery payload is serialisable"),
+    }
+}
+
+/// All four discovery messages, in publish order.
 pub fn all(meta: &HaMeta) -> Vec<Discovery> {
     vec![
         suppress_sensor(meta),
         state_sensor(meta),
         last_restart_sensor(meta),
+        outage_sensor(meta),
     ]
 }
