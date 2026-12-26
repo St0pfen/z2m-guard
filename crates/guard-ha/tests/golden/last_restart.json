@@ -17,6 +17,7 @@
     "sw_version": "0.1.2"
   },
   "device_class": "duration",
+  "entity_category": "diagnostic",
   "icon": "mdi:timer-sand",
   "json_attributes_template": "{{ {'reason': value_json.reason} | tojson }}",
   "json_attributes_topic": "z2m_guard/last_restart",

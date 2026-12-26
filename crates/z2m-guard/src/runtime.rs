@@ -70,7 +70,7 @@ pub async fn run(
                                     connected_once = true;
                                     metrics.set_mqtt_connected(true);
                                     info!("mqtt connected");
-                                    publish_connected(&client, &cfg, &meta, &guard, &start).await;
+                                    publish_connected(&client, &cfg, &meta, &guard, &metrics, &start).await;
                                 }
                                 Ok(MqttEvent::Incoming(Packet::Publish(publish))) => {
                                     if publish.topic == mqtt_cfg.bridge_state_topic() {
@@ -213,6 +213,7 @@ async fn publish_connected(
     cfg: &Config,
     meta: &HaMeta,
     guard: &Guard,
+    metrics: &Metrics,
     start: &Instant,
 ) {
     // Availability first: HA ignores entities whose availability topic is dead.
@@ -234,6 +235,13 @@ async fn publish_connected(
         client,
         &format!("{NAMESPACE}/suppress"),
         if guard.suppression() { "ON" } else { "OFF" },
+    )
+    .await;
+    // The counter lives in memory only; resync HA after every reconnect.
+    publish_retained(
+        client,
+        &format!("{NAMESPACE}/outage_total"),
+        &metrics.outage_confirmed().to_string(),
     )
     .await;
 
@@ -306,6 +314,14 @@ async fn publish_outputs(
             }
             Output::Event(Event::OutageConfirmed { offline_ms }) => {
                 metrics.record_outage_confirmed();
+                if let Some(client) = client {
+                    publish_retained(
+                        client,
+                        &format!("{NAMESPACE}/outage_total"),
+                        &metrics.outage_confirmed().to_string(),
+                    )
+                    .await;
+                }
                 log_event(json!({
                     "kind": "outage_confirmed",
                     "ts_ms": now,

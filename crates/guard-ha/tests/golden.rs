@@ -22,6 +22,7 @@ fn topics_are_stable() {
             "homeassistant/binary_sensor/z2m_guard/suppress/config",
             "homeassistant/sensor/z2m_guard/state/config",
             "homeassistant/sensor/z2m_guard/last_restart/config",
+            "homeassistant/sensor/z2m_guard/outage/config",
         ]
     );
 }
@@ -48,6 +49,28 @@ fn last_restart_payload_matches_golden() {
     let payload: serde_json::Value =
         serde_json::from_str(&all[2].payload).expect("payload is valid json");
     assert_eq!(payload, golden("last_restart"));
+}
+
+#[test]
+fn outage_payload_matches_golden() {
+    let all = all(&HaMeta::default());
+    let payload: serde_json::Value =
+        serde_json::from_str(&all[3].payload).expect("payload is valid json");
+    assert_eq!(payload, golden("outage"));
+}
+
+#[test]
+fn all_entities_are_diagnostic() {
+    for d in all(&HaMeta::default()) {
+        let payload: serde_json::Value =
+            serde_json::from_str(&d.payload).expect("payload is valid json");
+        assert_eq!(
+            payload.get("entity_category").and_then(|v| v.as_str()),
+            Some("diagnostic"),
+            "entity must be filed as diagnostic: {}",
+            d.topic
+        );
+    }
 }
 
 #[test]

@@ -15,8 +15,10 @@ that published the payload — the quickest way to check what is actually runnin
 | `binary_sensor.z2m_guard_suppress` | Restart window | `ON` / `OFF` | `ON` = a suppression window is open right now |
 | `sensor.z2m_guard_state` | State | `idle` · `suspect` · `planned` · `settling` · `outage_confirmed` | the full state machine, for visibility and debugging |
 | `sensor.z2m_guard_last_restart` | Last suppressed downtime | seconds (`device_class: duration`) | attribute `reason`: `prior_signal`, `compose_recreate`, `crash`, `unknown` |
+| `sensor.z2m_guard_outages` | Outages | count (`state_class: total_increasing`) | unattributed outages that escalated, `z2m_guard/outage_total` |
 
-Availability: all three share `z2m_guard/availability` as their availability topic.
+All four entities are filed under the **Diagnostic** category (`entity_category: diagnostic`).
+Availability: all four share `z2m_guard/availability` as their availability topic.
 If the guard stops, they go `unavailable` — that is the intended signal, not a
 problem to be worked around.
 
@@ -26,6 +28,7 @@ State topics, if you want to read them directly rather than through HA:
 z2m_guard/suppress       ON | OFF      (retained)
 z2m_guard/state          idle | suspect | planned | settling | outage_confirmed  (retained)
 z2m_guard/last_restart   {"downtime_ms": 8727, "reason": "prior_signal"}          (retained)
+z2m_guard/outage_total   3                                                       (retained)
 ```
 
 ## Recipe 1 — keep existing automations quiet
@@ -128,7 +131,7 @@ Deleting the container leaves the retained discovery payloads behind and HA keep
 showing `unavailable` entities. Clear them explicitly:
 
 ```bash
-for t in binary_sensor/z2m_guard/suppress sensor/z2m_guard/state sensor/z2m_guard/last_restart; do
+for t in binary_sensor/z2m_guard/suppress sensor/z2m_guard/state sensor/z2m_guard/last_restart sensor/z2m_guard/outage; do
   mosquitto_pub -h <broker> -u <user> -P '<password>' -r -n -t "homeassistant/$t/config"
 done
 ```

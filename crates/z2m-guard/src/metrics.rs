@@ -46,6 +46,11 @@ impl Metrics {
         self.outage_confirmed.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Total confirmed outages — mirrored to the HA `outage_total` topic.
+    pub fn outage_confirmed(&self) -> u64 {
+        self.outage_confirmed.load(Ordering::Relaxed)
+    }
+
     pub fn record_flap(&self) {
         self.flaps.fetch_add(1, Ordering::Relaxed);
     }

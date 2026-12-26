@@ -30,6 +30,7 @@ pre-restart signal or container events, and publishes:
 - `binary_sensor.z2m_guard_suppress` — `on` while the window is attributed
 - `sensor.z2m_guard_state` — `idle | suspect | planned | settling | outage_confirmed`
 - `sensor.z2m_guard_last_restart` — duration of the last suppressed downtime
+- `sensor.z2m_guard_outages` — total unattributed outages that escalated
 - Prometheus metrics (`z2m_guard_suppressed_events_total{reason}` …)
 - JSON-Lines events on stdout
 
