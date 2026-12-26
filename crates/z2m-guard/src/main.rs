@@ -15,6 +15,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Parser;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
@@ -74,6 +75,7 @@ async fn main() -> Result<()> {
 
     let metrics = Arc::new(Metrics::new());
     let (tx, rx) = mpsc::channel::<Command>(16);
+    let mut listeners: JoinSet<Result<()>> = JoinSet::new();
 
     // ---- optional proxy mode (M5) ---------------------------------------------
     // Feature-gated *and* config-gated: a binary built without `--features proxy`
@@ -124,10 +126,10 @@ async fn main() -> Result<()> {
         });
 
         let serve_stats = Arc::clone(&pstats);
-        tokio::spawn(async move {
-            if let Err(e) = guard_proxy::serve(listen, settings, serve_stats).await {
-                tracing::error!(error = %e, "proxy listener stopped");
-            }
+        listeners.spawn(async move {
+            guard_proxy::serve(listen, settings, serve_stats)
+                .await
+                .with_context(|| format!("proxy listener stopped on {listen}"))
         });
         tracing::info!(%listen, %upstream, "proxy mode enabled");
     }
@@ -147,10 +149,10 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("binding {bind}"))?;
     tracing::info!(%bind, "http listening");
-    let server = tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, router).await {
-            tracing::error!(error = %e, "http server stopped");
-        }
+    listeners.spawn(async move {
+        axum::serve(listener, router)
+            .await
+            .with_context(|| format!("http server stopped on {bind}"))
     });
 
     let shutdown_tx = tx.clone();
@@ -207,9 +209,7 @@ async fn main() -> Result<()> {
         anyhow::bail!("--docker-events-stdin requires a build with --features stdin-events");
     }
 
-    runtime::run(cfg, metrics, rx).await?;
-    server.abort();
-    Ok(())
+    runtime::run(cfg, metrics, rx, listeners).await
 }
 
 fn discovery_listing(cfg: &Config) -> String {
