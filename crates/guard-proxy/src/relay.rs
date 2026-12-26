@@ -6,6 +6,7 @@
 //! publish `offline` for the bridge when Z2M dies, and the availability topic the
 //! whole design rests on would go stale.
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,9 +21,9 @@ use tracing::{info, warn};
 use crate::allow::{allows_filter, allows_topic};
 use crate::dedupe::Dedupe;
 use crate::packet::{
-    body, build_connack, build_connect, build_puback, packet_type, parse_connect, parse_publish,
-    parse_subscribe_at, publish_payload, read_packet, CONNACK, DISCONNECT, PINGREQ, PUBLISH,
-    SUBSCRIBE,
+    body, build_connack, build_connect, build_puback, build_pubcomp, build_pubrec, packet_type,
+    parse_connect, parse_publish, parse_pubrel, parse_subscribe_at, publish_payload, read_packet,
+    CONNACK, DISCONNECT, PINGREQ, PUBLISH, PUBREL, SUBSCRIBE,
 };
 use crate::{RelaySettings, Stats};
 
@@ -136,6 +137,9 @@ async fn session(
     // ---- relay ----------------------------------------------------------------
     let (dr, mut dw) = down.into_split();
     let (ur, mut uw) = up.into_split();
+    // QoS 2 publishes the dedupe acknowledged itself: their PUBREL arrives later
+    // on the same session and must be completed locally, never forwarded.
+    let mut deduped_qos2 = HashSet::new();
 
     // `read_packet` consumes the socket incrementally and is not cancellation safe,
     // so it must not be polled inside `select!`: when either branch completes, the
@@ -148,13 +152,19 @@ async fn session(
     let outcome = loop {
         tokio::select! {
             r = client_rx.recv() => match r {
-                Some(Ok(Some(pkt))) => match forward_client(
-                    pkt, level, settings, stats, dedupe, &mut uw, &mut dw,
-                ).await {
-                    Ok(true) => {}
-                    Ok(false) => break Ok(()),
-                    Err(e) => break Err(e),
-                },
+                Some(Ok(Some(pkt))) => {
+                    let mut client = ClientSide {
+                        downstream: &mut dw,
+                        deduped_qos2: &mut deduped_qos2,
+                    };
+                    match forward_client(
+                        pkt, level, settings, stats, dedupe, &mut client, &mut uw,
+                    ).await {
+                        Ok(true) => {}
+                        Ok(false) => break Ok(()),
+                        Err(e) => break Err(e),
+                    }
+                }
                 Some(Ok(None)) | None => break Ok(()),
                 Some(Err(e)) => break Err(e),
             },
@@ -210,6 +220,12 @@ async fn read_or_none(s: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// The downstream side plus the QoS 2 packet ids the dedupe acknowledged itself.
+struct ClientSide<'a> {
+    downstream: &'a mut OwnedWriteHalf,
+    deduped_qos2: &'a mut HashSet<u16>,
+}
+
 /// Relays one client → broker packet. Returns `false` when the session must end.
 async fn forward_client(
     pkt: Vec<u8>,
@@ -217,8 +233,8 @@ async fn forward_client(
     settings: &RelaySettings,
     stats: &Stats,
     dedupe: &Mutex<Dedupe>,
+    client: &mut ClientSide<'_>,
     upstream: &mut OwnedWriteHalf,
-    downstream: &mut OwnedWriteHalf,
 ) -> std::io::Result<bool> {
     match packet_type(&pkt) {
         PUBLISH => {
@@ -241,14 +257,47 @@ async fn forward_client(
             };
             if !forward {
                 stats.deduped.fetch_add(1, Ordering::Relaxed);
-                // QoS 1 must still be acknowledged, or Z2M retransmits exactly the
-                // storm the dedupe just removed.
+                // The publish must still be acknowledged, or Z2M retransmits exactly
+                // the storm the dedupe just removed. QoS 1 ends with PUBACK; QoS 2
+                // needs PUBREC, and the client's later PUBREL is answered with
+                // PUBCOMP in the PUBREL branch below.
                 if let Some(id) = info.packet_id {
-                    // Acknowledge to the *client*, never upstream: the broker has
-                    // not seen this packet and its PUBACK state knows nothing of it.
-                    downstream.write_all(&build_puback(level, id)).await?;
+                    if info.qos == 2 {
+                        client.deduped_qos2.insert(id);
+                        client
+                            .downstream
+                            .write_all(&build_pubrec(level, id))
+                            .await?;
+                    } else {
+                        // Acknowledge to the *client*, never upstream: the broker
+                        // has not seen this packet and its state knows nothing of it.
+                        client
+                            .downstream
+                            .write_all(&build_puback(level, id))
+                            .await?;
+                    }
                 }
                 return Ok(true);
+            }
+            if info.qos == 2 {
+                if let Some(id) = info.packet_id {
+                    // Forwarded normally; its PUBREL belongs to the broker now.
+                    client.deduped_qos2.remove(&id);
+                }
+            }
+            upstream.write_all(&pkt).await?;
+        }
+        PUBREL => {
+            if let Some(id) = parse_pubrel(&pkt) {
+                if client.deduped_qos2.remove(&id) {
+                    // Complete the acknowledged QoS 2 exchange to the client only:
+                    // the broker never saw the publish this PUBREL belongs to.
+                    client
+                        .downstream
+                        .write_all(&build_pubcomp(level, id))
+                        .await?;
+                    return Ok(true);
+                }
             }
             upstream.write_all(&pkt).await?;
         }

@@ -15,7 +15,8 @@
 //!   (a publish the broker makes on the client's behalf); a violation closes the
 //!   session (fail closed) instead of silently passing an unauthorised topic,
 //! - drops **retained** publishes whose topic+payload it already forwarded inside
-//!   the dedupe window, and acknowledges QoS 1 itself so Z2M does not retransmit.
+//!   the dedupe window, and acknowledges them itself (PUBACK for QoS 1; PUBREC and
+//!   the PUBREL/PUBCOMP completion for QoS 2) so Z2M does not retransmit.
 //!
 //! What it does not do: it is not a broker (no retained store of its own, no
 //! sessions), it does not rewrite topics, and it does not speak TLS.
@@ -143,11 +144,14 @@ mod tests {
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpStream;
 
-    /// A pretend broker: answers CONNECT with CONNACK(0), acknowledges every QoS 1
-    /// publish, and records the topics + payloads that actually reached it.
+    /// A pretend broker: answers CONNECT with CONNACK(0), acknowledges every
+    /// publish, and records the packets that actually reached it.
     async fn fake_broker(
         listener: TcpListener,
-    ) -> (SocketAddr, tokio::sync::mpsc::Receiver<(String, Vec<u8>)>) {
+    ) -> (
+        SocketAddr,
+        tokio::sync::mpsc::Receiver<(u8, String, Vec<u8>)>,
+    ) {
         let addr = listener.local_addr().expect("test fixture");
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move {
@@ -176,12 +180,20 @@ mod tests {
                         if packet_type(&pkt) == PUBLISH {
                             let info = parse_publish(&pkt).expect("test fixture");
                             let payload = publish_payload(&pkt, &info).to_vec();
-                            let _ = tx.send((info.topic.clone(), payload)).await;
+                            let _ = tx.send((PUBLISH, info.topic.clone(), payload)).await;
                             if let Some(id) = info.packet_id {
-                                sock.write_all(&build_puback(4, id))
-                                    .await
-                                    .expect("test fixture");
+                                let ack = if info.qos == 2 {
+                                    // PUBREC: packet type 5, remaining length 2.
+                                    vec![0x50, 0x02, (id >> 8) as u8, id as u8]
+                                } else {
+                                    build_puback(4, id)
+                                };
+                                sock.write_all(&ack).await.expect("test fixture");
                             }
+                        } else {
+                            let _ = tx
+                                .send((packet_type(&pkt), String::new(), Vec::new()))
+                                .await;
                         }
                     }
                 });
@@ -227,6 +239,33 @@ mod tests {
         }
         if qos1_id.is_some() {
             flags |= 0x02;
+        }
+        let mut out = vec![flags];
+        let mut len = b.len();
+        loop {
+            let mut byte = (len % 128) as u8;
+            len /= 128;
+            if len > 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if len == 0 {
+                break;
+            }
+        }
+        out.extend_from_slice(&b);
+        out
+    }
+
+    fn publish_qos2_bytes(topic: &str, payload: &[u8], id: u16, retain: bool) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&(topic.len() as u16).to_be_bytes());
+        b.extend_from_slice(topic.as_bytes());
+        b.extend_from_slice(&id.to_be_bytes());
+        b.extend_from_slice(payload);
+        let mut flags = PUBLISH << 4 | 0b0100; // QoS 2
+        if retain {
+            flags |= 0x01;
         }
         let mut out = vec![flags];
         let mut len = b.len();
@@ -291,14 +330,96 @@ mod tests {
             .await
             .expect("broker sees the first publish")
             .expect("channel");
-        assert_eq!(first.0, "homeassistant/sensor/x/config");
-        assert_eq!(first.1, config_payload);
+        assert_eq!(first.0, PUBLISH);
+        assert_eq!(first.1, "homeassistant/sensor/x/config");
+        assert_eq!(first.2, config_payload);
 
         assert!(
             tokio::time::timeout(Duration::from_millis(300), received.recv())
                 .await
                 .is_err(),
             "duplicate must not reach the broker"
+        );
+        assert_eq!(stats.deduped(), 1);
+    }
+
+    #[tokio::test]
+    async fn duplicate_retained_qos2_publish_uses_pubrec_and_completes_handshake() {
+        let broker = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test fixture");
+        let (upstream, mut received) = fake_broker(broker).await;
+        let (proxy, stats) = proxy_for(upstream, vec!["homeassistant/#".into()]).await;
+
+        let mut client = TcpStream::connect(proxy).await.expect("test fixture");
+        client
+            .write_all(&connect_bytes(4))
+            .await
+            .expect("test fixture");
+        let connack = read_packet(&mut client)
+            .await
+            .expect("test fixture")
+            .expect("test fixture");
+        assert_eq!(packet_type(&connack), CONNACK);
+
+        let payload = br#"{"name":"switch"}"#;
+        let topic = "homeassistant/switch/x/config";
+        let publish = publish_qos2_bytes(topic, payload, 9, true);
+        let pubrel = [0x62, 0x02, 0x00, 0x09];
+
+        // The first publish is forwarded and completes the broker's QoS 2 flow.
+        client.write_all(&publish).await.expect("test fixture");
+        let ack = read_packet(&mut client)
+            .await
+            .expect("test fixture")
+            .expect("test fixture");
+        assert_eq!(packet_type(&ack), 5, "broker PUBREC is relayed");
+        client.write_all(&pubrel).await.expect("test fixture");
+
+        let first = tokio::time::timeout(Duration::from_secs(2), received.recv())
+            .await
+            .expect("broker sees the first publish")
+            .expect("channel");
+        assert_eq!(first.0, PUBLISH);
+        assert_eq!(first.1, topic);
+        assert_eq!(first.2, payload);
+        let forwarded_pubrel = tokio::time::timeout(Duration::from_secs(2), received.recv())
+            .await
+            .expect("broker sees the first PUBREL")
+            .expect("channel");
+        assert_eq!(
+            forwarded_pubrel.0, 6,
+            "the PUBREL of a forwarded publish goes upstream"
+        );
+
+        // The duplicate is answered locally: PUBREC, then PUBCOMP for the PUBREL.
+        client.write_all(&publish).await.expect("test fixture");
+        let ack = read_packet(&mut client)
+            .await
+            .expect("test fixture")
+            .expect("test fixture");
+        assert_eq!(
+            packet_type(&ack),
+            5,
+            "a deduped QoS 2 publish is answered with PUBREC"
+        );
+        client.write_all(&pubrel).await.expect("test fixture");
+        let comp = read_packet(&mut client)
+            .await
+            .expect("test fixture")
+            .expect("test fixture");
+        assert_eq!(
+            packet_type(&comp),
+            7,
+            "the PUBREL of a deduped publish is answered with PUBCOMP"
+        );
+        assert_eq!(body(&comp), &[0x00, 0x09], "matching packet id");
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), received.recv())
+                .await
+                .is_err(),
+            "neither the duplicate nor its PUBREL may reach the broker"
         );
         assert_eq!(stats.deduped(), 1);
     }
@@ -346,7 +467,8 @@ mod tests {
             .await
             .expect("broker sees the first publish")
             .expect("channel");
-        assert_eq!(first.0, "homeassistant/sensor/y/config");
+        assert_eq!(first.0, PUBLISH);
+        assert_eq!(first.1, "homeassistant/sensor/y/config");
         assert!(
             tokio::time::timeout(Duration::from_millis(300), received.recv())
                 .await
@@ -502,7 +624,8 @@ mod tests {
                 .await
                 .expect("forwarded")
                 .expect("channel");
-            assert_eq!(got.0, "zigbee2mqtt/0x01/state");
+            assert_eq!(got.0, PUBLISH);
+            assert_eq!(got.1, "zigbee2mqtt/0x01/state");
         }
         assert_eq!(stats.deduped(), 0);
     }
