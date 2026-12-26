@@ -531,4 +531,76 @@ mod tests {
         assert_eq!(upstream.will, Some(will));
         assert_eq!(upstream.client_id, "z2m-guard-proxy-1");
     }
+
+    #[tokio::test]
+    async fn concurrent_sessions_get_distinct_upstream_client_ids() {
+        // The upstream id must come from the atomic increment itself, not from a
+        // later load: A increments the counter and then waits for its CONNECT, B
+        // completes its handshake, A finishes — a load-based id gives both B's value.
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test fixture");
+        let addr = listener.local_addr().expect("test fixture");
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let Ok(Some(connect)) = read_packet(&mut sock).await else {
+                        return;
+                    };
+                    let Some(info) = parse_connect(&connect) else {
+                        return;
+                    };
+                    let _ = tx.send(info.client_id.clone()).await;
+                    sock.write_all(&build_connack(info.protocol_level, false, 0))
+                        .await
+                        .expect("test fixture");
+                    // Keep the upstream connection established until the test ends.
+                    let _ = read_packet(&mut sock).await;
+                });
+            }
+        });
+        let (proxy, _stats) = proxy_for(addr, vec!["zigbee2mqtt/#".into()]).await;
+
+        // Session A opens TCP but delays its CONNECT: its session task already
+        // incremented the counter and is waiting on the handshake.
+        let mut a = TcpStream::connect(proxy).await.expect("test fixture");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Session B runs a full handshake first.
+        let mut b = TcpStream::connect(proxy).await.expect("test fixture");
+        b.write_all(&connect_bytes(4)).await.expect("test fixture");
+        let connack_b = tokio::time::timeout(Duration::from_secs(2), read_packet(&mut b))
+            .await
+            .expect("connack arrived")
+            .expect("test fixture")
+            .expect("test fixture");
+        assert_eq!(packet_type(&connack_b), CONNACK);
+        let id_b = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("broker saw B")
+            .expect("channel");
+
+        // Now A completes its handshake.
+        a.write_all(&connect_bytes(4)).await.expect("test fixture");
+        let connack_a = tokio::time::timeout(Duration::from_secs(2), read_packet(&mut a))
+            .await
+            .expect("connack arrived")
+            .expect("test fixture")
+            .expect("test fixture");
+        assert_eq!(packet_type(&connack_a), CONNACK);
+        let id_a = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("broker saw A")
+            .expect("channel");
+
+        assert_ne!(
+            id_a, id_b,
+            "concurrent sessions must not share an upstream client id"
+        );
+    }
 }

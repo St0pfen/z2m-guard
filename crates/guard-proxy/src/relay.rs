@@ -36,8 +36,8 @@ pub async fn run_session(
         .map(|a| a.to_string())
         .unwrap_or_else(|_| "?".into());
 
-    stats.sessions.fetch_add(1, Ordering::Relaxed);
-    match session(down, &settings, &stats, &dedupe).await {
+    let session_id = stats.sessions.fetch_add(1, Ordering::Relaxed) + 1;
+    match session(down, &settings, &stats, &dedupe, session_id).await {
         Ok(()) => info!(peer, "proxy session closed"),
         Err(e) => {
             stats.session_errors.fetch_add(1, Ordering::Relaxed);
@@ -51,6 +51,7 @@ async fn session(
     settings: &RelaySettings,
     stats: &Stats,
     dedupe: &Mutex<Dedupe>,
+    session_id: u64,
 ) -> std::io::Result<()> {
     // ---- downstream CONNECT ---------------------------------------------------
     let Some(connect_pkt) = read_or_none(&mut down).await? else {
@@ -83,8 +84,9 @@ async fn session(
         }
     };
 
-    let n = stats.sessions.load(Ordering::Relaxed);
-    let upstream_id = format!("{}-{}", settings.client_prefix, n);
+    // The id comes from this session's own increment, never a later load of the
+    // shared counter, or concurrent sessions could claim the same broker id.
+    let upstream_id = format!("{}-{}", settings.client_prefix, session_id);
     up.write_all(&build_connect(
         level,
         &upstream_id,
