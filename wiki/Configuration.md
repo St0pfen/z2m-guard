@@ -45,7 +45,7 @@ argument in [How it decides](How-it-decides) rests on it being small and finite.
 | Key | Default | Meaning |
 |---|---|---|
 | `discovery_prefix` | `homeassistant` | Must match HA's MQTT integration; otherwise the entities never appear |
-| `device_name` | `Z2M Guard` | Name of the device the three entities are grouped under |
+| `device_name` | `Z2M Guard` | Name of the device the entities are grouped under |
 | `discovery` | `true` | `false` = observe-only run that publishes no entities (useful for a trial against a production broker) |
 
 ## `[http]`

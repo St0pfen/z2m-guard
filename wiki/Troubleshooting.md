@@ -10,12 +10,18 @@ difference between "the container is up" and "the alarm chain behaves".
 ```bash
 # note the counter before
 curl -s localhost:8089/metrics | grep outage_confirmed_total
-docker compose up -d --force-recreate zigbee2mqtt
+docker compose stop zigbee2mqtt && sleep 20 && docker compose start zigbee2mqtt
 ```
 
 Expected: `sensor.z2m_guard_state` goes `suspect` immediately, and after **15 s**
-(`grace_ms`) to `outage_confirmed`; `binary_sensor.z2m_guard_suppress` stays `off`;
-`outage_confirmed_total` increases by 1; your phone rings once, at ~t+15 s.
+(`grace_ms`) to `outage_confirmed`; `binary_sensor.z2m_guard_suppress` flips back
+`off`; `outage_confirmed_total` increases by 1; your phone rings once, at ~t+15 s.
+
+Keep the bridge down for more than grace on purpose: a plain `docker compose up -d
+--force-recreate zigbee2mqtt` is back in ~9 s, which is shorter than `grace_ms`.
+That ends as `restart_suppressed` with `reason="unknown"`, `suppressed_events_total`
++1 and **no** escalation — an unexplained blip under grace is suppressed by design
+(see [How it decides](How-it-decides#edge-cases)).
 
 **2. An announced restart must stay silent.**
 
