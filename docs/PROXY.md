@@ -34,8 +34,9 @@ proxy failure can never hide the guard's own entities from HA.
   topic the whole design rests on would go stale.
 - Forwards every other packet **unmodified** in both directions. No re-encoding, so
   MQTT 5 properties and reason codes survive.
-- Enforces a topic allowlist on PUBLISH and SUBSCRIBE. A violation closes the
-  session (fail closed) instead of quietly forwarding an unauthorised topic.
+- Enforces a topic allowlist on PUBLISH, SUBSCRIBE and the CONNECT will (a publish
+  the broker makes on the client's behalf). A violation closes the session (fail
+  closed) instead of quietly forwarding an unauthorised topic.
 - Drops a **retained** publish whose topic+payload was already forwarded inside
   `dedupe_window_ms`, and answers QoS 1 **itself** — otherwise Z2M retransmits the
   exact storm the dedupe just removed. Non-retained publishes always pass: a state
@@ -192,8 +193,9 @@ traffic it targets does not occur.
 - dedupe: identical retained payload dropped, changed payload passes, non-retained
   always passes, window expiry, distinct topics
 - end-to-end against an in-process fake broker: duplicate discovery is dropped **and
-  acked** while the broker sees exactly one publish; a publish outside the allowlist
-  closes the session; non-retained repeats pass; the client's will reaches upstream.
+  acked** while the broker sees exactly one publish; a publish or will outside the
+  allowlist closes the session; non-retained repeats pass; the client's will reaches
+  upstream.
 
 One of those tests exists because of a real bug found while writing it: the QoS 1
 acknowledgement for a dropped packet was first written to the *upstream* socket. The

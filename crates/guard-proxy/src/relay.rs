@@ -62,6 +62,18 @@ async fn session(
     };
     let level = connect.protocol_level;
 
+    // ---- will allowlist -------------------------------------------------------
+    // A will is a publish the broker makes on the client's behalf, so it is the
+    // third publish path and must pass the same fail-closed check — before the
+    // upstream broker is contacted at all.
+    if let Some(w) = &connect.will {
+        if !allows_topic(&settings.allow, &w.topic) {
+            stats.denied.fetch_add(1, Ordering::Relaxed);
+            warn!(topic = %w.topic, "will outside the allowlist, closing (fail closed)");
+            return Ok(());
+        }
+    }
+
     // ---- upstream CONNECT -----------------------------------------------------
     let mut up = match timeout(
         Duration::from_secs(10),

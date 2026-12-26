@@ -11,8 +11,9 @@
 //!   publishes `offline` for the bridge when Z2M dies,
 //! - forwards every other packet unmodified in both directions — no re-encoding, so
 //!   properties and reason codes survive an MQTT 5 session,
-//! - enforces a topic allowlist on publishes and subscriptions; a violation closes
-//!   the session (fail closed) instead of silently passing an unauthorised topic,
+//! - enforces a topic allowlist on publishes, subscriptions and the CONNECT will
+//!   (a publish the broker makes on the client's behalf); a violation closes the
+//!   session (fail closed) instead of silently passing an unauthorised topic,
 //! - drops **retained** publishes whose topic+payload it already forwarded inside
 //!   the dedupe window, and acknowledges QoS 1 itself so Z2M does not retransmit.
 //!
@@ -470,6 +471,55 @@ mod tests {
         assert_ne!(
             upstream_connect.client_id, "zigbee2mqtt",
             "proxy uses its own id"
+        );
+    }
+
+    #[tokio::test]
+    async fn will_outside_allowlist_closes_the_session() {
+        // The will is a publish the broker makes on the client's behalf, so it must
+        // pass the same allowlist as a PUBLISH — and the session fails closed without
+        // ever contacting the upstream broker.
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test fixture");
+        let addr = listener.local_addr().expect("test fixture");
+        let upstream_contacted = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_millis(500), listener.accept())
+                .await
+                .is_ok()
+        });
+
+        let (proxy, stats) = proxy_for(addr, vec!["zigbee2mqtt/#".into()]).await;
+        let mut client = TcpStream::connect(proxy).await.expect("test fixture");
+        let will = Will {
+            topic: "z2m_guard/availability".into(),
+            payload: b"online".to_vec(),
+            qos: 0,
+            retain: true,
+        };
+        client
+            .write_all(&build_connect(
+                4,
+                "zigbee2mqtt",
+                Some(&will),
+                None,
+                None,
+                60,
+            ))
+            .await
+            .expect("test fixture");
+
+        let reply = tokio::time::timeout(Duration::from_secs(2), read_packet(&mut client))
+            .await
+            .expect("session must be closed");
+        assert!(
+            matches!(reply, Ok(None) | Err(_)),
+            "no CONNACK may be sent for a refused will, got {reply:?}"
+        );
+        assert_eq!(stats.denied(), 1);
+        assert!(
+            !upstream_contacted.await.expect("join"),
+            "the upstream broker must not be contacted"
         );
     }
 
