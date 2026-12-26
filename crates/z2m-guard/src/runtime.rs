@@ -9,6 +9,7 @@ use guard_ha::{Discovery, HaMeta};
 use rumqttc::{AsyncClient, Event as MqttEvent, Packet, QoS};
 use serde_json::json;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio::time::interval;
 use tracing::{info, warn};
 
@@ -26,6 +27,7 @@ pub async fn run(
     cfg: Config,
     metrics: Arc<Metrics>,
     mut rx: mpsc::Receiver<Command>,
+    mut listeners: JoinSet<Result<()>>,
 ) -> Result<()> {
     let mqtt_cfg = cfg.mqtt_config();
     let meta = HaMeta {
@@ -111,6 +113,7 @@ pub async fn run(
                         _ = ticker.tick() => {
                             handle_tick(Some(&client), &mut guard, &metrics, &start).await;
                         }
+                        res = next_listener_exit(&mut listeners) => return res,
                     }
                 }
             }
@@ -139,8 +142,22 @@ pub async fn run(
                     handle_tick(None, &mut guard, &metrics, &start).await;
                 }
                 _ = tokio::time::sleep_until(deadline.into()) => break,
+                res = next_listener_exit(&mut listeners) => return res,
             }
         }
+    }
+}
+
+/// Waits for the first listener task to stop. Any completion is fatal: a
+/// listener that can no longer accept is a dead control surface, so it must
+/// terminate the daemon instead of being reduced to a log line.
+async fn next_listener_exit(listeners: &mut JoinSet<Result<()>>) -> Result<()> {
+    match listeners.join_next().await {
+        Some(Ok(Err(e))) => Err(e),
+        Some(Ok(Ok(()))) => anyhow::bail!("listener stopped unexpectedly"),
+        Some(Err(e)) => Err(anyhow::anyhow!("listener task failed: {e}")),
+        // No listeners attached (e.g. unit tests): never fire.
+        None => std::future::pending().await,
     }
 }
 
@@ -326,6 +343,7 @@ fn log_event(event: serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::task::JoinSet;
 
     /// Nothing listens on port 1, so every connection attempt is refused — the
     /// exact condition that used to freeze the ticker.
@@ -354,7 +372,12 @@ mod tests {
     async fn readiness_stays_false_while_the_broker_is_unreachable() {
         let metrics = Arc::new(Metrics::new());
         let (tx, rx) = mpsc::channel(8);
-        let task = tokio::spawn(run(unreachable_broker_cfg(), Arc::clone(&metrics), rx));
+        let task = tokio::spawn(run(
+            unreachable_broker_cfg(),
+            Arc::clone(&metrics),
+            rx,
+            JoinSet::new(),
+        ));
 
         // Several connection attempts and ticks happen within this window; none of
         // them may flip the readiness gauge, otherwise a container reports healthy
@@ -372,7 +395,12 @@ mod tests {
     async fn suppression_expires_while_the_broker_is_unreachable() {
         let metrics = Arc::new(Metrics::new());
         let (tx, rx) = mpsc::channel(8);
-        let task = tokio::spawn(run(unreachable_broker_cfg(), Arc::clone(&metrics), rx));
+        let task = tokio::spawn(run(
+            unreachable_broker_cfg(),
+            Arc::clone(&metrics),
+            rx,
+            JoinSet::new(),
+        ));
 
         tx.send(Command::PriorSignal {
             reason: "test".into(),
@@ -396,5 +424,41 @@ mod tests {
         task.await
             .expect("runtime task panicked")
             .expect("runtime returned an error");
+    }
+
+    #[tokio::test]
+    async fn listener_error_is_fatal() {
+        let metrics = Arc::new(Metrics::new());
+        let (_tx, rx) = mpsc::channel(8);
+        let mut listeners = JoinSet::new();
+        listeners.spawn(async {
+            Err(anyhow::anyhow!(
+                "http server stopped: simulated accept error"
+            ))
+        });
+
+        let err = run(unreachable_broker_cfg(), metrics, rx, listeners)
+            .await
+            .expect_err("a dead listener must terminate the daemon");
+        assert!(
+            err.to_string().contains("http server stopped"),
+            "the listener error must be propagated, got: {err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn listener_exit_without_error_is_fatal() {
+        let metrics = Arc::new(Metrics::new());
+        let (_tx, rx) = mpsc::channel(8);
+        let mut listeners = JoinSet::new();
+        listeners.spawn(async { Ok(()) });
+
+        let err = run(unreachable_broker_cfg(), metrics, rx, listeners)
+            .await
+            .expect_err("a listener that stopped must terminate the daemon");
+        assert!(
+            err.to_string().contains("listener stopped"),
+            "unexpected listener exit must be reported, got: {err:#}"
+        );
     }
 }
