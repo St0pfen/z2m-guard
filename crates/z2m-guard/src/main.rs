@@ -154,9 +154,35 @@ async fn main() -> Result<()> {
 
     let shutdown_tx = tx.clone();
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            let _ = shutdown_tx.send(Command::Shutdown).await;
+        // Container runtimes stop with SIGTERM. As PID 1 Linux does not apply
+        // the default terminate disposition, so an unhandled SIGTERM is ignored
+        // until the runtime escalates to SIGKILL after its stop timeout.
+        #[cfg(unix)]
+        {
+            let mut sigterm =
+                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                    Ok(sigterm) => sigterm,
+                    Err(e) => {
+                        tracing::error!(error = %e, "cannot listen for SIGTERM");
+                        if tokio::signal::ctrl_c().await.is_err() {
+                            return;
+                        }
+                        let _ = shutdown_tx.send(Command::Shutdown).await;
+                        return;
+                    }
+                };
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
         }
+        #[cfg(not(unix))]
+        {
+            if tokio::signal::ctrl_c().await.is_err() {
+                return;
+            }
+        }
+        let _ = shutdown_tx.send(Command::Shutdown).await;
     });
 
     #[cfg(feature = "stdin-events")]
