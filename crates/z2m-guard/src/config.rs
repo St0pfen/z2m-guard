@@ -176,7 +176,7 @@ impl Config {
     /// Everything here used to fail at a distance: an empty `mqtt.url` surfaced as
     /// a rumqttc parse error, a mistyped `proxy.allow` filter as a proxy that
     /// closed every Z2M session. A named startup error is cheaper than that.
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate(&self, mqtt_password: Option<&str>) -> Result<()> {
         if self.mqtt.url.trim().is_empty() {
             bail!("mqtt.url must not be empty");
         }
@@ -186,6 +186,17 @@ impl Config {
         validate_topic_root(&self.mqtt.base_topic)?;
         if self.guard.container_name.trim().is_empty() {
             bail!("guard.container_name must not be empty");
+        }
+
+        // `guard_mqtt::connect` only sends credentials when both username and
+        // password are present. Without this check a missing password silently
+        // drops authentication and the broker's ACL rejects every operation.
+        if !self.mqtt.username.trim().is_empty() && mqtt_password.unwrap_or("").is_empty() {
+            bail!(
+                "mqtt.username is set but password environment variable {} is missing or empty; \
+                 refusing to connect without credentials",
+                self.mqtt.password_env
+            );
         }
 
         if self.proxy.enabled {
@@ -286,7 +297,9 @@ mod tests {
     fn empty_container_name_is_rejected() {
         let mut cfg = Config::default();
         cfg.guard.container_name = "   ".to_string();
-        let err = cfg.validate().expect_err("empty container name must fail");
+        let err = cfg
+            .validate(Some("secret"))
+            .expect_err("empty container name must fail");
         assert!(err.to_string().contains("guard.container_name"), "{err}");
     }
 
@@ -326,15 +339,41 @@ mod tests {
 
     #[test]
     fn defaults_pass_validation() {
-        Config::default().validate().expect("defaults are valid");
+        Config::default()
+            .validate(Some("secret"))
+            .expect("defaults are valid");
     }
 
     #[test]
     fn empty_mqtt_url_is_rejected() {
         let mut cfg = Config::default();
         cfg.mqtt.url = String::new();
-        let err = cfg.validate().expect_err("empty url must fail");
+        let err = cfg
+            .validate(Some("secret"))
+            .expect_err("empty url must fail");
         assert!(err.to_string().contains("mqtt.url"), "{err}");
+    }
+
+    #[test]
+    fn username_with_missing_or_empty_password_is_rejected() {
+        let cfg = Config::default();
+        assert!(!cfg.mqtt.username.is_empty());
+        for password in [None, Some("")] {
+            let err = cfg
+                .validate(password)
+                .expect_err("non-empty username requires a password");
+            let msg = err.to_string();
+            assert!(msg.contains(&cfg.mqtt.password_env), "{msg}");
+            assert!(msg.contains("password"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn empty_username_allows_anonymous_connection() {
+        let mut cfg = Config::default();
+        cfg.mqtt.username = String::new();
+        cfg.validate(None)
+            .expect("anonymous connection is allowed without a password");
     }
 
     #[test]
@@ -349,31 +388,39 @@ mod tests {
         ] {
             let mut cfg = Config::default();
             cfg.mqtt.base_topic = bad.to_string();
-            assert!(cfg.validate().is_err(), "{bad:?} must be rejected");
+            assert!(
+                cfg.validate(Some("secret")).is_err(),
+                "{bad:?} must be rejected"
+            );
         }
         let mut nested = Config::default();
         nested.mqtt.base_topic = "zigbee2mqtt/living-room".to_string();
-        nested.validate().expect("nested topic roots are fine");
+        nested
+            .validate(Some("secret"))
+            .expect("nested topic roots are fine");
     }
 
     #[test]
     fn proxy_allow_is_checked_only_when_proxy_is_enabled() {
         let mut cfg = Config::default();
         cfg.proxy.allow = vec!["zigbee2mqtt#".to_string()];
-        cfg.validate()
+        cfg.validate(Some("secret"))
             .expect("inert proxy config must not block startup");
 
         cfg.proxy.enabled = true;
         let err = cfg
-            .validate()
+            .validate(Some("secret"))
             .expect_err("bad filter must fail once enabled");
         assert!(err.to_string().contains("proxy.allow"), "{err}");
 
         cfg.proxy.allow = Vec::new();
-        let err = cfg.validate().expect_err("empty allowlist must fail");
+        let err = cfg
+            .validate(Some("secret"))
+            .expect_err("empty allowlist must fail");
         assert!(err.to_string().contains("proxy.allow"), "{err}");
 
         cfg.proxy.allow = vec!["zigbee2mqtt/#".to_string()];
-        cfg.validate().expect("default filter is valid");
+        cfg.validate(Some("secret"))
+            .expect("default filter is valid");
     }
 }

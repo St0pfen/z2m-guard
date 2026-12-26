@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 fn sigterm_exits_cleanly() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_z2m-guard"))
         .env("Z2M_GUARD_MQTT_URL", "mqtt://127.0.0.1:1")
+        // A username is the default; without a password the config check
+        // refuses to start (issue #40) and the test would never see the listener.
+        .env("Z2M_GUARD_MQTT_PASSWORD", "test")
         .env("Z2M_GUARD_BIND", "127.0.0.1:0")
         .env("Z2M_GUARD_DISCOVERY", "0")
         .stdout(Stdio::piped())

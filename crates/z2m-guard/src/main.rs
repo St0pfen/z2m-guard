@@ -63,7 +63,8 @@ async fn main() -> Result<()> {
         .init();
 
     let cfg = Config::load(cli.config.as_deref())?;
-    cfg.validate()?;
+    let mqtt_password = cfg.mqtt_password();
+    cfg.validate(mqtt_password.as_deref())?;
 
     // Config is loaded and validated first so the printed payloads match what
     // the daemon publishes (and bad config keys fail here, not at runtime).
@@ -111,7 +112,7 @@ async fn main() -> Result<()> {
         settings.dedupe_window = std::time::Duration::from_millis(cfg.proxy.dedupe_window_ms);
         settings.client_prefix = cfg.proxy.client_prefix.clone();
         settings.username = Some(cfg.mqtt.username.clone());
-        settings.password = cfg.mqtt_password();
+        settings.password = mqtt_password.clone();
 
         let pstats = Arc::new(guard_proxy::Stats::default());
         // The proxy owns its counters; /metrics reads a snapshot once a second

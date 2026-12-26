@@ -189,14 +189,14 @@ async fn session(
     outcome
 }
 
-/// Reads whole packets off one half of a session in a task of its own and sends
-/// each result down the channel, ending after EOF or the first error.
-fn spawn_reader(
-    mut r: OwnedReadHalf,
-) -> (
+type ReaderPair = (
     mpsc::Receiver<std::io::Result<Option<Vec<u8>>>>,
     tokio::task::JoinHandle<()>,
-) {
+);
+
+/// Reads whole packets off one half of a session in a task of its own and sends
+/// each result down the channel, ending after EOF or the first error.
+fn spawn_reader(mut r: OwnedReadHalf) -> ReaderPair {
     let (tx, rx) = mpsc::channel(16);
     let handle = tokio::spawn(async move {
         loop {
