@@ -78,6 +78,8 @@ jobs:
           printf '%s\n' \
             '[mqtt]' \
             'url = "mqtt://127.0.0.1:1883"' \
+            '# anonymous: the gate is about the proxy feature, not credentials' \
+            'username = ""' \
             '[http]' \
             'bind = "127.0.0.1:18089"' \
             '[proxy]' \
