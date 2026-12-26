@@ -3,7 +3,7 @@
 Separates **planned** Zigbee2MQTT restarts from **real** Zigbee outages — and
 publishes that verdict where your alarm chain can read it.
 
-Current release: **0.1.2** · MIT OR Apache-2.0 · static musl binaries, CycloneDX
+Current release: **0.1.3** · MIT OR Apache-2.0 · static musl binaries, CycloneDX
 SBOM and a multi-arch image ship with every tag.
 
 ## The problem
@@ -68,7 +68,7 @@ To confirm it works without waiting for a real incident, follow the test plan in
 
 - Source: <https://github.com/St0pfen/z2m-guard>
 - Releases: <https://github.com/St0pfen/z2m-guard/releases>
-- Image: `ghcr.io/st0pfen/z2m-guard:0.1.2`
+- Image: `ghcr.io/st0pfen/z2m-guard:0.1.3`
 - [Architecture](https://github.com/St0pfen/z2m-guard/blob/main/docs/ARCHITECTURE.md) ·
   [Security](https://github.com/St0pfen/z2m-guard/blob/main/SECURITY.md) ·
   [Changelog](https://github.com/St0pfen/z2m-guard/blob/main/CHANGELOG.md)

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 — 2026-12-26
 
 ### Added
 - `GET /readyz` plus the `z2m_guard_mqtt_connected` gauge: readiness now follows

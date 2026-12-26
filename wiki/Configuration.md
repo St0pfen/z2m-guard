@@ -127,7 +127,7 @@ token_env = "Z2M_GUARD_HTTP_TOKEN"
 
 ```bash
 docker run --rm -v "$PWD/config:/cfg:ro" --entrypoint /usr/local/bin/z2m-guard \
-  ghcr.io/st0pfen/z2m-guard:0.1.2 --config /cfg/local.toml --print-discovery
+  ghcr.io/st0pfen/z2m-guard:0.1.3 --config /cfg/local.toml --print-discovery
 ```
 
 `--print-discovery` exits before connecting to anything, so a wrong key in `[guard]`

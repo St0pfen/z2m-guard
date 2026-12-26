@@ -67,5 +67,5 @@ Building is what the release pipeline does; see [Development](Development).
 
 **Which version should I pin?**
 Tags are immutable and the image tags are per-version; `:latest` moves. For a
-homelab, pin the full version (`ghcr.io/st0pfen/z2m-guard:0.1.2`) and let
+homelab, pin the full version (`ghcr.io/st0pfen/z2m-guard:0.1.3`) and let
 `/metrics` + releases tell you when to move.

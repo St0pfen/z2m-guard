@@ -14,7 +14,7 @@
     "manufacturer": "z2m-guard",
     "model": "restart watchdog",
     "name": "Z2M Guard",
-    "sw_version": "0.1.2"
+    "sw_version": "0.1.3"
   },
   "entity_category": "diagnostic",
   "icon": "mdi:shield-sync",
@@ -22,7 +22,7 @@
   "origin": {
     "name": "z2m-guard",
     "support_url": "https://github.com/St0pfen/z2m-guard",
-    "sw_version": "0.1.2"
+    "sw_version": "0.1.3"
   },
   "payload_off": "OFF",
   "payload_on": "ON",

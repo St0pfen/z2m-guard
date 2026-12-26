@@ -16,7 +16,16 @@ Record the actual numbers (`test result: ok. N passed`), not "tests pass".
 ## 2. Version
 
 - `Cargo.toml` workspace `version`
-- `CHANGELOG.md` section with the date and a summary of verified behaviour
+- `CHANGELOG.md`: rename `## Unreleased` to `## <version> — <date>`
+- pinned examples still saying the old version: `README.md`, `docs/INSTALL.md`,
+  `wiki/Home.md` (release line + image tag), `wiki/_Footer.md`, `wiki/FAQ.md`,
+  `wiki/Configuration.md` — find them with
+  `grep -rn "0\.1\.<old>" --exclude-dir=.git .` (keep historical "since 0.1.x"
+  sentences untouched)
+- the HA discovery goldens (`crates/guard-ha/tests/golden/*.json`) carry
+  `sw_version`; the golden test normalises it and asserts it equals
+  `CARGO_PKG_VERSION`, so a bump does not break the test — update the four
+  files anyway so they stay truthful
 - README status line if the milestone changed
 
 ## 3. Artifacts

@@ -369,14 +369,14 @@ dependencies = [
 
 [[package]]
 name = "guard-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "guard-docker"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "guard-core",
  "serde",
@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "guard-ha"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "guard-core",
  "serde",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "guard-mqtt"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "guard-core",
  "rumqttc",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "guard-proxy"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "guard-core",
  "tokio",
@@ -1267,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "z2m-guard"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "axum",
