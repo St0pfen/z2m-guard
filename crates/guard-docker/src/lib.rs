@@ -77,9 +77,11 @@ pub fn parse_event(line: &str) -> Option<ContainerEvent> {
 }
 
 /// Reads event lines from anything `AsyncBufRead` and hands every recognised
-/// event to `on_event`. Ends when the source closes (e.g. the pipe breaks).
+/// event to `on_event`. Returns `Ok(())` on clean EOF (e.g. the pipe closes at
+/// shutdown) and the underlying error when the stream breaks (I/O error or a
+/// non-UTF-8 line), so the caller can report the loss of attribution.
 #[cfg(feature = "stdin")]
-pub async fn read_events<R, F>(reader: R, mut on_event: F)
+pub async fn read_events<R, F>(reader: R, mut on_event: F) -> std::io::Result<()>
 where
     R: tokio::io::AsyncBufRead + Unpin,
     F: FnMut(ContainerEvent),
@@ -87,9 +89,15 @@ where
     use tokio::io::AsyncBufReadExt;
 
     let mut lines = reader.lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        if let Some(event) = parse_event(&line) {
-            on_event(event);
+    loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => {
+                if let Some(event) = parse_event(&line) {
+                    on_event(event);
+                }
+            }
+            Ok(None) => return Ok(()),
+            Err(e) => return Err(e),
         }
     }
 }
@@ -166,5 +174,64 @@ mod tests {
                 exit_code: 0
             })
         );
+    }
+
+    #[cfg(feature = "stdin")]
+    mod read_events_tests {
+        use super::*;
+        use tokio::io::BufReader;
+
+        const DIE_LINE: &str = r#"{"Type":"container","Action":"die","Actor":{"ID":"x","Attributes":{"name":"zigbee2mqtt","exitCode":"0"}}}"#;
+        const START_LINE: &str = r#"{"Type":"container","Action":"start","Actor":{"ID":"x","Attributes":{"name":"zigbee2mqtt"}}}"#;
+
+        #[tokio::test]
+        async fn clean_eof_returns_ok_and_delivers_all_events() {
+            let input = format!("{DIE_LINE}\n{START_LINE}\n");
+            let mut events = Vec::new();
+            let result = read_events(BufReader::new(input.as_bytes()), |event| {
+                events.push(event);
+            })
+            .await;
+
+            assert!(result.is_ok(), "clean EOF must finish successfully");
+            assert_eq!(
+                events,
+                vec![
+                    ContainerEvent::Die {
+                        name: "zigbee2mqtt".to_string(),
+                        exit_code: 0
+                    },
+                    ContainerEvent::Start {
+                        name: "zigbee2mqtt".to_string()
+                    },
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn invalid_utf8_returns_error_instead_of_ending_silently() {
+            let mut input = Vec::new();
+            input.extend_from_slice(DIE_LINE.as_bytes());
+            input.push(b'\n');
+            input.extend_from_slice(&[0xff, b'\n']);
+            input.extend_from_slice(START_LINE.as_bytes());
+            input.push(b'\n');
+
+            let mut events = Vec::new();
+            let result = read_events(BufReader::new(input.as_slice()), |event| {
+                events.push(event);
+            })
+            .await;
+
+            let err = result.expect_err("malformed stream must surface an error");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            assert_eq!(
+                events,
+                vec![ContainerEvent::Die {
+                    name: "zigbee2mqtt".to_string(),
+                    exit_code: 0
+                }]
+            );
+        }
     }
 }
