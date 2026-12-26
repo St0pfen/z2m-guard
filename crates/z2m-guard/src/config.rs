@@ -53,6 +53,8 @@ pub struct GuardSection {
     pub flap_window_ms: u64,
     /// Availability toggles inside the window that count as a flap.
     pub flap_threshold: u32,
+    /// Docker container whose exit events may explain a bridge outage.
+    pub container_name: String,
 }
 
 impl Default for GuardSection {
@@ -65,6 +67,7 @@ impl Default for GuardSection {
             tick_ms: 1_000,
             flap_window_ms: 60_000,
             flap_threshold: 3,
+            container_name: "zigbee2mqtt".to_string(),
         }
     }
 }
@@ -181,6 +184,9 @@ impl Config {
             bail!("mqtt.client_id must not be empty");
         }
         validate_topic_root(&self.mqtt.base_topic)?;
+        if self.guard.container_name.trim().is_empty() {
+            bail!("guard.container_name must not be empty");
+        }
 
         if self.proxy.enabled {
             if self.proxy.allow.is_empty() {
@@ -270,9 +276,29 @@ mod tests {
     fn defaults_are_sane() {
         let cfg = Config::default();
         assert_eq!(cfg.mqtt.base_topic, "zigbee2mqtt");
+        assert_eq!(cfg.guard.container_name, "zigbee2mqtt");
         assert_eq!(cfg.http.bind, "127.0.0.1:8089");
         assert!(cfg.homeassistant.discovery);
         assert_eq!(cfg.timings().grace_ms, 15_000);
+    }
+
+    #[test]
+    fn empty_container_name_is_rejected() {
+        let mut cfg = Config::default();
+        cfg.guard.container_name = "   ".to_string();
+        let err = cfg.validate().expect_err("empty container name must fail");
+        assert!(err.to_string().contains("guard.container_name"), "{err}");
+    }
+
+    #[test]
+    fn container_name_is_parsed_from_toml() {
+        let dir = std::env::temp_dir().join("z2m-guard-config-container-test");
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let p = dir.join("container.toml");
+        std::fs::write(&p, "[guard]\ncontainer_name = \"zigbee2mqtt-staging\"\n")
+            .expect("write test config");
+        let cfg = Config::load(Some(&p)).expect("config loads");
+        assert_eq!(cfg.guard.container_name, "zigbee2mqtt-staging");
     }
 
     #[test]

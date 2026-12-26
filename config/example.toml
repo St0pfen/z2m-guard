@@ -26,10 +26,17 @@ attribution_window_ms = 30000
 prior_window_ms = 120000
 # Housekeeping tick, so windows expire even without broker traffic.
 tick_ms = 1000
+<<<<<<< HEAD
 # Sliding window for the flap detector (availability toggles).
 flap_window_ms = 60000
 # Availability toggles inside the window that count as a flap.
 flap_threshold = 3
+=======
+# Docker container whose exit events may explain a bridge outage. Required
+# (non-empty) when running with --docker-events-stdin; other containers' die
+# events are ignored.
+container_name = "zigbee2mqtt"
+>>>>>>> origin/fix/issue-15-docker-container-name
 
 [homeassistant]
 discovery_prefix = "homeassistant"

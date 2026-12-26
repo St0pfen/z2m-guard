@@ -11,7 +11,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::interval;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::config::Config;
 use crate::http::Command;
@@ -135,7 +135,15 @@ pub async fn run(
                             }
                         }
                         cmd = rx.recv() => {
-                            if handle_command(cmd, Some(&client), &mut guard, &metrics, &start).await
+                            if handle_command(
+                                cmd,
+                                Some(&client),
+                                &mut guard,
+                                &metrics,
+                                &start,
+                                &cfg.guard.container_name,
+                            )
+                            .await
                                 == Flow::Stop
                             {
                                 return Ok(());
@@ -183,7 +191,17 @@ pub async fn run(
         loop {
             tokio::select! {
                 cmd = rx.recv() => {
-                    if handle_command(cmd, None, &mut guard, &metrics, &start).await == Flow::Stop {
+                    if handle_command(
+                        cmd,
+                        None,
+                        &mut guard,
+                        &metrics,
+                        &start,
+                        &cfg.guard.container_name,
+                    )
+                    .await
+                        == Flow::Stop
+                    {
                         return Ok(());
                     }
                 }
@@ -248,6 +266,7 @@ async fn handle_command(
     guard: &mut Guard,
     metrics: &Metrics,
     start: &Instant,
+    container_name: &str,
 ) -> Flow {
     match cmd {
         Some(Command::PriorSignal { reason, window_ms }) => {
@@ -262,8 +281,17 @@ async fn handle_command(
             );
             publish_outputs(client, guard, metrics, out, now).await;
         }
-        Some(Command::ContainerDie { exit_code }) => {
-            info!(exit_code, "container die event");
+        Some(Command::ContainerDie { name, exit_code }) => {
+            if name != container_name {
+                debug!(
+                    container = %name,
+                    expected = container_name,
+                    exit_code,
+                    "ignoring die event from unrelated container"
+                );
+                return Flow::Continue;
+            }
+            info!(container = %name, exit_code, "container die event");
             let now = now_ms(start);
             let out = guard.step(Input::ContainerDie { exit_code }, now);
             publish_outputs(client, guard, metrics, out, now).await;
@@ -413,6 +441,7 @@ fn log_event(event: serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use guard_core::{State, Timings};
     use tokio::task::JoinSet;
 
     /// Nothing listens on port 1, so every connection attempt is refused — the
@@ -501,6 +530,54 @@ mod tests {
         let cfg = Config::default();
         assert_eq!(cfg.guard.flap_window_ms, 60_000);
         assert_eq!(cfg.guard.flap_threshold, 3);
+    }
+
+    #[tokio::test]
+    async fn die_from_another_container_does_not_attribute_the_outage() {
+        let metrics = Arc::new(Metrics::new());
+        let start = Instant::now();
+        let mut guard = Guard::new(Timings::default());
+
+        let flow = handle_command(
+            Some(Command::ContainerDie {
+                name: "nightly-backup".to_string(),
+                exit_code: 0,
+            }),
+            None,
+            &mut guard,
+            &metrics,
+            &start,
+            "zigbee2mqtt",
+        )
+        .await;
+        assert_eq!(flow, Flow::Continue);
+
+        let out = guard.step(Input::BridgeOffline, 100);
+        assert_eq!(guard.state(), State::Suspect);
+        assert!(!guard.is_attributed());
+        assert!(out
+            .iter()
+            .all(|o| !matches!(o, Output::Event(Event::RestartSuppressed { .. }))));
+
+        let mut guard = Guard::new(Timings::default());
+        handle_command(
+            Some(Command::ContainerDie {
+                name: "zigbee2mqtt".to_string(),
+                exit_code: 0,
+            }),
+            None,
+            &mut guard,
+            &metrics,
+            &start,
+            "zigbee2mqtt",
+        )
+        .await;
+        let out = guard.step(Input::BridgeOffline, 100);
+        assert_eq!(guard.state(), State::Planned);
+        assert_eq!(guard.attribution(), Some(Reason::ComposeRecreate));
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, Output::StateChanged(State::Planned))));
     }
 
     #[tokio::test]
@@ -601,7 +678,12 @@ mod tests {
         let (port, broker) = fake_broker::spawn(0x80).await;
         let metrics = Arc::new(Metrics::new());
         let (tx, rx) = mpsc::channel(8);
-        let task = tokio::spawn(run(fake_broker_cfg(port), Arc::clone(&metrics), rx));
+        let task = tokio::spawn(run(
+            fake_broker_cfg(port),
+            Arc::clone(&metrics),
+            rx,
+            JoinSet::new(),
+        ));
 
         assert!(
             wait_until(|| metrics.mqtt_connected(), Duration::from_secs(5)).await,
@@ -626,7 +708,12 @@ mod tests {
         let (port, broker) = fake_broker::spawn(0x01).await;
         let metrics = Arc::new(Metrics::new());
         let (tx, rx) = mpsc::channel(8);
-        let task = tokio::spawn(run(fake_broker_cfg(port), Arc::clone(&metrics), rx));
+        let task = tokio::spawn(run(
+            fake_broker_cfg(port),
+            Arc::clone(&metrics),
+            rx,
+            JoinSet::new(),
+        ));
 
         assert!(
             wait_until(|| metrics.bridge_state_subscribed(), Duration::from_secs(5)).await,
