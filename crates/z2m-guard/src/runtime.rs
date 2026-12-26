@@ -18,10 +18,6 @@ use crate::metrics::Metrics;
 
 const NAMESPACE: &str = guard_ha::NAMESPACE;
 
-/// Where the flap detector looks: 3 toggles inside 60 s.
-const FLAP_WINDOW_MS: u64 = 60_000;
-const FLAP_THRESHOLD: u32 = 3;
-
 pub async fn run(
     cfg: Config,
     metrics: Arc<Metrics>,
@@ -35,7 +31,10 @@ pub async fn run(
     };
     let start = Instant::now();
     let mut guard = Guard::new(cfg.timings());
-    let mut flap = FlapDetector::new(FLAP_WINDOW_MS, FLAP_THRESHOLD);
+    let mut flap = FlapDetector::new(cfg.guard.flap_window_ms, cfg.guard.flap_threshold);
+    // Kept outside the connection loop: a reconnect re-delivers the retained
+    // bridge state and must not look like a transition.
+    let mut last_bridge_online: Option<bool> = None;
     let mut attempt: u32 = 0;
 
     info!(
@@ -82,7 +81,13 @@ pub async fn run(
                                             // Attributed restarts are already reported as
                                             // restart_suppressed; counting them as flaps too
                                             // would double-report every deployment.
-                                            if !guard.is_attributed() && flap.observe(now) {
+                                            if observe_bridge_state(
+                                                &mut last_bridge_online,
+                                                online,
+                                                now,
+                                                &mut flap,
+                                                guard.is_attributed(),
+                                            ) {
                                                 metrics.record_flap();
                                                 log_event(json!({"kind": "flap", "ts_ms": now}));
                                             }
@@ -141,6 +146,27 @@ pub async fn run(
                 _ = tokio::time::sleep_until(deadline.into()) => break,
             }
         }
+    }
+}
+
+/// Feeds a parsed bridge state to the flap detector only when the value changed.
+///
+/// The broker re-delivers the retained `bridge/state` message after every
+/// reconnect; counting each delivery as a toggle turned those re-deliveries
+/// into false flaps. The initial state is remembered but is not a toggle, and
+/// attributed transitions are tracked without being counted.
+fn observe_bridge_state(
+    last: &mut Option<bool>,
+    online: bool,
+    now_ms: u64,
+    flap: &mut FlapDetector,
+    attributed: bool,
+) -> bool {
+    let previous = *last;
+    *last = Some(online);
+    match previous {
+        Some(prev) if prev != online && !attributed => flap.observe(now_ms),
+        _ => false,
     }
 }
 
@@ -348,6 +374,71 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         check()
+    }
+
+    #[test]
+    fn repeated_retained_bridge_state_is_not_a_flap() {
+        let mut last = None;
+        let mut flap = FlapDetector::new(60_000, 3);
+        // Clean session + retained payload: the broker re-delivers the same
+        // `online` after every reconnect, yet the bridge never changed state.
+        for i in 0..5 {
+            assert!(!observe_bridge_state(
+                &mut last,
+                true,
+                i * 5_000,
+                &mut flap,
+                false
+            ));
+        }
+        assert_eq!(
+            flap.toggles_in_window(25_000),
+            0,
+            "no state change, no toggle"
+        );
+    }
+
+    #[test]
+    fn real_bridge_transitions_still_count() {
+        let mut last = None;
+        let mut flap = FlapDetector::new(60_000, 3);
+        // Initial state is not a toggle; each change is.
+        assert!(!observe_bridge_state(&mut last, true, 0, &mut flap, false));
+        assert!(!observe_bridge_state(
+            &mut last, false, 1_000, &mut flap, false
+        ));
+        assert!(!observe_bridge_state(
+            &mut last, true, 2_000, &mut flap, false
+        ));
+        assert!(observe_bridge_state(
+            &mut last, false, 3_000, &mut flap, false
+        ));
+    }
+
+    #[test]
+    fn attributed_transitions_update_state_without_counting() {
+        let mut last = None;
+        let mut flap = FlapDetector::new(60_000, 3);
+        assert!(!observe_bridge_state(&mut last, true, 0, &mut flap, false));
+        // A planned restart is not a flap, but its state must still be tracked.
+        assert!(!observe_bridge_state(
+            &mut last, false, 1_000, &mut flap, true
+        ));
+        assert!(!observe_bridge_state(
+            &mut last, false, 2_000, &mut flap, false
+        ));
+        assert_eq!(flap.toggles_in_window(2_000), 0);
+        assert!(!observe_bridge_state(
+            &mut last, true, 3_000, &mut flap, false
+        ));
+        assert_eq!(flap.toggles_in_window(3_000), 1);
+    }
+
+    #[test]
+    fn flap_thresholds_come_from_config() {
+        let cfg = Config::default();
+        assert_eq!(cfg.guard.flap_window_ms, 60_000);
+        assert_eq!(cfg.guard.flap_threshold, 3);
     }
 
     #[tokio::test]

@@ -33,8 +33,10 @@ the removed dependency chain are in
 | `attribution_window_ms` | `30000` | A container exit only explains an outage if it happened this close to it |
 | `prior_window_ms` | `120000` | Upper bound for an announced restart (the script overrides it per call) |
 | `tick_ms` | `1000` | Housekeeping interval — this is what expires windows even when no messages arrive |
+| `flap_window_ms` | `60000` | Sliding window for the flap detector |
+| `flap_threshold` | `3` | Availability toggles inside the window that count as a flap |
 
-These five are only settable in the file; there are no environment overrides for
+These seven are only settable in the file; there are no environment overrides for
 them. Raising `grace_ms` delays every real alarm by that much — the whole safety
 argument in [How it decides](How-it-decides) rests on it being small and finite.
 
@@ -106,6 +108,8 @@ settle_ms = 20000
 attribution_window_ms = 30000
 prior_window_ms = 120000
 tick_ms = 1000
+flap_window_ms = 60000
+flap_threshold = 3
 
 [homeassistant]
 discovery_prefix = "homeassistant"

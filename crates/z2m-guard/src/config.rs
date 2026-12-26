@@ -49,6 +49,10 @@ pub struct GuardSection {
     pub attribution_window_ms: u64,
     pub prior_window_ms: u64,
     pub tick_ms: u64,
+    /// Sliding window for the flap detector.
+    pub flap_window_ms: u64,
+    /// Availability toggles inside the window that count as a flap.
+    pub flap_threshold: u32,
 }
 
 impl Default for GuardSection {
@@ -59,6 +63,8 @@ impl Default for GuardSection {
             attribution_window_ms: 30_000,
             prior_window_ms: 120_000,
             tick_ms: 1_000,
+            flap_window_ms: 60_000,
+            flap_threshold: 3,
         }
     }
 }
