@@ -60,8 +60,10 @@ when it is missing or different. No token set (and no variable present) means
 intents are refused — the endpoint never becomes open by accident.
 
 Endpoints: `GET /healthz` (liveness, always `200` while the process runs),
-`GET /readyz` (`503` until the guard holds an MQTT connection — use this for a
-container healthcheck, so a daemon that lost its broker stops reporting ready),
+`GET /readyz` (`503` until the guard holds an MQTT connection **and** the broker
+accepted the `bridge/state` subscription — use this for a container healthcheck,
+so a daemon that lost its broker or whose SUBSCRIBE was refused stops reporting
+ready),
 `GET /metrics`, `POST /v1/restart-intent`.
 
 `/readyz` deliberately does **not** follow the bridge itself: it asks whether the

@@ -96,6 +96,20 @@ pub async fn subscribe_bridge_state(
     Ok(())
 }
 
+/// Whether the broker accepted the bridge-state subscription.
+///
+/// A refused `SUBSCRIBE` is not an error in MQTT: the broker answers with a
+/// normal `SubAck` whose return code is `0x80` (for example an ACL that denies
+/// read on the topic). The guard only subscribes to one topic per request, so
+/// every return code has to be a granted QoS.
+pub fn suback_accepted(ack: &rumqttc::SubAck) -> bool {
+    !ack.return_codes.is_empty()
+        && ack
+            .return_codes
+            .iter()
+            .all(|code| matches!(code, rumqttc::SubscribeReasonCode::Success(_)))
+}
+
 /// Reconnect delay for attempt `n` (0-based): 1s, 2s, 4s … capped at 30s.
 pub fn backoff(attempt: u32) -> Duration {
     let millis = 1_000u64.saturating_mul(1u64 << attempt.min(5));
@@ -158,6 +172,20 @@ mod tests {
         assert_eq!(backoff(0), Duration::from_secs(1));
         assert_eq!(backoff(3), Duration::from_secs(8));
         assert_eq!(backoff(50), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn suback_acceptance_distinguishes_granted_from_refused() {
+        use rumqttc::{SubAck, SubscribeReasonCode};
+
+        let granted = SubAck::new(
+            1,
+            vec![SubscribeReasonCode::Success(rumqttc::QoS::AtLeastOnce)],
+        );
+        assert!(suback_accepted(&granted));
+
+        let refused = SubAck::new(1, vec![SubscribeReasonCode::Failure]);
+        assert!(!suback_accepted(&refused));
     }
 
     #[test]

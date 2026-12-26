@@ -11,13 +11,16 @@ use serde_json::json;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::interval;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::config::Config;
 use crate::http::Command;
 use crate::metrics::Metrics;
 
 const NAMESPACE: &str = guard_ha::NAMESPACE;
+
+/// How long to wait for a SUBACK before re-issuing the bridge-state subscribe.
+const SUBACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub async fn run(
     cfg: Config,
@@ -57,6 +60,11 @@ pub async fn run(
                     warn!(error = %e, "subscribe failed");
                 }
                 let mut connected_once = false;
+                // Readiness tracks the SUBACK, not just the socket: a broker can
+                // accept CONNECT and refuse the SUBSCRIBE with return code 0x80.
+                let mut subscribed = false;
+                let mut resubscribe_attempt: u32 = 0;
+                let mut resubscribe_at: Option<Instant> = None;
 
                 loop {
                     tokio::select! {
@@ -67,7 +75,28 @@ pub async fn run(
                                     connected_once = true;
                                     metrics.set_mqtt_connected(true);
                                     info!("mqtt connected");
+                                    // If the SUBACK never arrives, the ticker retries
+                                    // the subscribe instead of waiting forever.
+                                    resubscribe_attempt = 0;
+                                    resubscribe_at = Some(Instant::now() + SUBACK_TIMEOUT);
                                     publish_connected(&client, &cfg, &meta, &guard, &start).await;
+                                }
+                                Ok(MqttEvent::Incoming(Packet::SubAck(ack))) => {
+                                    if guard_mqtt::suback_accepted(&ack) {
+                                        subscribed = true;
+                                        resubscribe_at = None;
+                                        metrics.set_bridge_state_subscribed(true);
+                                        info!(topic = %mqtt_cfg.bridge_state_topic(), "bridge state subscribed");
+                                    } else {
+                                        subscribed = false;
+                                        metrics.set_bridge_state_subscribed(false);
+                                        error!(
+                                            topic = %mqtt_cfg.bridge_state_topic(),
+                                            return_codes = ?ack.return_codes,
+                                            "bridge state subscription refused"
+                                        );
+                                        resubscribe_at = Some(Instant::now() + guard_mqtt::backoff(0));
+                                    }
                                 }
                                 Ok(MqttEvent::Incoming(Packet::Publish(publish))) => {
                                     if publish.topic == mqtt_cfg.bridge_state_topic() {
@@ -100,6 +129,7 @@ pub async fn run(
                                 Err(e) => {
                                     warn!(error = %e, connected_once, "mqtt connection ended");
                                     metrics.set_mqtt_connected(false);
+                                    metrics.set_bridge_state_subscribed(false);
                                     break;
                                 }
                             }
@@ -112,6 +142,23 @@ pub async fn run(
                             }
                         }
                         _ = ticker.tick() => {
+                            // Retry a subscription the broker has not accepted yet
+                            // (refused SUBACK or no SUBACK at all).
+                            if metrics.mqtt_connected()
+                                && !subscribed
+                                && resubscribe_at.is_some_and(|at| Instant::now() >= at)
+                            {
+                                match guard_mqtt::subscribe_bridge_state(&client, &mqtt_cfg).await {
+                                    Ok(()) => {
+                                        resubscribe_attempt = resubscribe_attempt.saturating_add(1);
+                                        resubscribe_at = Some(
+                                            Instant::now()
+                                                + guard_mqtt::backoff(resubscribe_attempt),
+                                        );
+                                    }
+                                    Err(e) => warn!(error = %e, "resubscribe failed"),
+                                }
+                            }
                             handle_tick(Some(&client), &mut guard, &metrics, &start).await;
                         }
                         res = next_listener_exit(&mut listeners) => return res,
@@ -122,6 +169,7 @@ pub async fn run(
                 // No client at all: `/readyz` must not stay `200` from a previous
                 // connection while the daemon cannot subscribe to anything.
                 metrics.set_mqtt_connected(false);
+                metrics.set_bridge_state_subscribed(false);
                 warn!(error = %e, attempt, "cannot build mqtt client");
             }
         }
@@ -476,6 +524,120 @@ mod tests {
         task.await
             .expect("runtime task panicked")
             .expect("runtime returned an error");
+    }
+
+    /// Minimal MQTT 3.1.1 broker: answers every CONNECT with CONNACK and every
+    /// SUBSCRIBE with a SUBACK carrying `return_code` (`0x01` granted QoS 1,
+    /// `0x80` refused), so a refused subscription is exercised end to end.
+    mod fake_broker {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        async fn read_packet(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+            let mut header = [0u8; 1];
+            stream.read_exact(&mut header).await.ok()?;
+            let mut remaining = 0usize;
+            let mut multiplier = 1usize;
+            loop {
+                let mut byte = [0u8; 1];
+                stream.read_exact(&mut byte).await.ok()?;
+                remaining += usize::from(byte[0] & 0x7f) * multiplier;
+                if byte[0] & 0x80 == 0 {
+                    break;
+                }
+                multiplier *= 128;
+            }
+            let mut body = vec![0u8; remaining];
+            stream.read_exact(&mut body).await.ok()?;
+            Some((header[0], body))
+        }
+
+        pub async fn spawn(return_code: u8) -> (u16, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .expect("bind fake broker");
+            let port = listener.local_addr().expect("local addr").port();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        return;
+                    };
+                    tokio::spawn(async move {
+                        while let Some((header, body)) = read_packet(&mut stream).await {
+                            match header >> 4 {
+                                // CONNECT -> CONNACK (session present = 0, accepted)
+                                1 => {
+                                    let _ = stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+                                }
+                                // SUBSCRIBE -> SUBACK for the requested packet id
+                                8 if body.len() >= 2 => {
+                                    let reply = [0x90, 0x03, body[0], body[1], return_code];
+                                    let _ = stream.write_all(&reply).await;
+                                }
+                                // PINGREQ -> PINGRESP
+                                12 => {
+                                    let _ = stream.write_all(&[0xd0, 0x00]).await;
+                                }
+                                _ => {}
+                            }
+                        }
+                    });
+                }
+            });
+            (port, handle)
+        }
+    }
+
+    fn fake_broker_cfg(port: u16) -> Config {
+        let mut cfg = Config::default();
+        cfg.mqtt.url = format!("mqtt://127.0.0.1:{port}");
+        cfg.guard.tick_ms = 50;
+        cfg.homeassistant.discovery = false;
+        cfg
+    }
+
+    #[tokio::test]
+    async fn readiness_stays_false_when_the_bridge_state_subscription_is_refused() {
+        let (port, broker) = fake_broker::spawn(0x80).await;
+        let metrics = Arc::new(Metrics::new());
+        let (tx, rx) = mpsc::channel(8);
+        let task = tokio::spawn(run(fake_broker_cfg(port), Arc::clone(&metrics), rx));
+
+        assert!(
+            wait_until(|| metrics.mqtt_connected(), Duration::from_secs(5)).await,
+            "the guard never completed CONNECT against the fake broker"
+        );
+        // Give a few ticks a chance to (wrongly) promote the refused SUBACK.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !metrics.bridge_state_subscribed(),
+            "a refused SUBSCRIBE must not count as an accepted subscription"
+        );
+
+        tx.send(Command::Shutdown).await.expect("send shutdown");
+        task.await
+            .expect("runtime task panicked")
+            .expect("runtime returned an error");
+        broker.abort();
+    }
+
+    #[tokio::test]
+    async fn readiness_follows_an_accepted_bridge_state_subscription() {
+        let (port, broker) = fake_broker::spawn(0x01).await;
+        let metrics = Arc::new(Metrics::new());
+        let (tx, rx) = mpsc::channel(8);
+        let task = tokio::spawn(run(fake_broker_cfg(port), Arc::clone(&metrics), rx));
+
+        assert!(
+            wait_until(|| metrics.bridge_state_subscribed(), Duration::from_secs(5)).await,
+            "an accepted SUBACK never marked the bridge state subscribed"
+        );
+
+        tx.send(Command::Shutdown).await.expect("send shutdown");
+        task.await
+            .expect("runtime task panicked")
+            .expect("runtime returned an error");
+        broker.abort();
     }
 
     #[tokio::test]

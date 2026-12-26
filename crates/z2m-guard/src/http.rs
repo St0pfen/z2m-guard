@@ -105,19 +105,25 @@ async fn healthz() -> impl IntoResponse {
     (StatusCode::OK, "ok\n")
 }
 
-/// Readiness: the process is up *and* has a broker link, so its verdict actually
-/// observes the bridge. Deliberately separate from `/healthz`, which stays a pure
-/// liveness probe — a broker outage must not make an orchestrator restart a
-/// daemon that is doing its job (windows still expire on the local clock).
+/// Readiness: the process is up, has a broker link *and* the broker accepted the
+/// `bridge/state` subscription, so its verdict actually observes the
+/// bridge. Deliberately separate from `/healthz`, which stays a pure liveness
+/// probe — a broker outage must not make an orchestrator restart a daemon that
+/// is doing its job (windows still expire on the local clock).
 async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
-    if state.metrics.mqtt_connected() {
-        (StatusCode::OK, "ready\n")
-    } else {
-        (
+    if !state.metrics.mqtt_connected() {
+        return (
             StatusCode::SERVICE_UNAVAILABLE,
             "mqtt disconnected — not observing the bridge\n",
-        )
+        );
     }
+    if !state.metrics.bridge_state_subscribed() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "bridge-state subscription not accepted — not observing the bridge\n",
+        );
+    }
+    (StatusCode::OK, "ready\n")
 }
 
 async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
@@ -349,10 +355,31 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
 
+        metrics.set_bridge_state_subscribed(true);
         metrics.set_mqtt_connected(true);
         assert_eq!(status_of(app.clone(), "/readyz").await, StatusCode::OK);
 
         metrics.set_mqtt_connected(false);
+        assert_eq!(
+            status_of(app.clone(), "/readyz").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn readyz_is_not_ready_while_the_bridge_state_subscription_is_refused() {
+        let (app, _rx, metrics) = app_state();
+        // A live socket whose SUBSCRIBE was refused sees no bridge messages.
+        metrics.set_mqtt_connected(true);
+        assert_eq!(
+            status_of(app.clone(), "/readyz").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        metrics.set_bridge_state_subscribed(true);
+        assert_eq!(status_of(app.clone(), "/readyz").await, StatusCode::OK);
+
+        metrics.set_bridge_state_subscribed(false);
         assert_eq!(
             status_of(app, "/readyz").await,
             StatusCode::SERVICE_UNAVAILABLE

@@ -31,6 +31,7 @@ pub struct Metrics {
     bridge_online: AtomicBool,
     bridge_last_online_s: AtomicU64,
     mqtt_connected: AtomicBool,
+    bridge_state_subscribed: AtomicBool,
 }
 
 impl Metrics {
@@ -82,9 +83,23 @@ impl Metrics {
         self.mqtt_connected.store(connected, Ordering::Relaxed);
     }
 
-    /// Drives `/readyz`; see [`Metrics::set_mqtt_connected`].
+    /// Drives `/readyz` together with [`Metrics::bridge_state_subscribed`].
     pub fn mqtt_connected(&self) -> bool {
         self.mqtt_connected.load(Ordering::Relaxed)
+    }
+
+    /// Whether the broker answered the `bridge_state` SUBSCRIBE with an accepted
+    /// return code. A live socket alone is not enough: the broker can refuse the
+    /// subscription with a `SubAck` carrying `0x80`, and then no bridge message
+    /// ever arrives. Cleared on disconnect and on a refused `SubAck`.
+    pub fn set_bridge_state_subscribed(&self, subscribed: bool) {
+        self.bridge_state_subscribed
+            .store(subscribed, Ordering::Relaxed);
+    }
+
+    /// Whether the `bridge_state` subscription is accepted by the broker.
+    pub fn bridge_state_subscribed(&self) -> bool {
+        self.bridge_state_subscribed.load(Ordering::Relaxed)
     }
 
     /// Current suppression state — the runtime test asserts on this to prove a
@@ -178,6 +193,18 @@ impl Metrics {
         ));
         s.push('\n');
 
+        s.push_str(
+            "# HELP z2m_guard_bridge_state_subscribed 1 while the broker accepted the bridge-state subscription.",
+        );
+        s.push('\n');
+        s.push_str("# TYPE z2m_guard_bridge_state_subscribed gauge");
+        s.push('\n');
+        s.push_str(&format!(
+            "z2m_guard_bridge_state_subscribed {}",
+            u8::from(self.bridge_state_subscribed())
+        ));
+        s.push('\n');
+
         // Seconds, not milliseconds: the name says `_seconds`, and a series whose
         // unit disagrees with its suffix is a trap for whoever writes the query.
         // The value is still an offset since guard start, not a Unix timestamp —
@@ -253,6 +280,22 @@ mod tests {
 
         m.set_mqtt_connected(false);
         assert!(m.render().contains("z2m_guard_mqtt_connected 0"));
+    }
+
+    #[test]
+    fn bridge_state_subscribed_gauge_defaults_to_zero_and_follows_the_suback() {
+        let m = Metrics::new();
+        assert!(
+            m.render().contains("z2m_guard_bridge_state_subscribed 0"),
+            "a guard whose SUBSCRIBE was not accepted must not claim subscribed"
+        );
+
+        m.set_bridge_state_subscribed(true);
+        assert!(m.render().contains("z2m_guard_bridge_state_subscribed 1"));
+        assert!(m.bridge_state_subscribed());
+
+        m.set_bridge_state_subscribed(false);
+        assert!(m.render().contains("z2m_guard_bridge_state_subscribed 0"));
     }
 
     #[test]
