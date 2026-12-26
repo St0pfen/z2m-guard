@@ -360,8 +360,11 @@ ExecStart=/bin/bash -c 'exec docker events \
 ```
 
 `docker events` keeps running as long as the pipe is open; if it exits, systemd
-restarts the unit. Without this wiring the guard still works — planned restarts are
-then attributed solely by the intent endpoint.
+restarts the unit. A broken or malformed event stream (I/O error or non-UTF-8
+line) is logged as an error and stops container attribution for the rest of the
+process lifetime, so check `docker logs`/`journalctl` for
+`docker event stream failed`. Without this wiring the guard still works — planned
+restarts are then attributed solely by the intent endpoint.
 
 ## Variant C — Home Assistant App (HAOS / Supervised only)
 

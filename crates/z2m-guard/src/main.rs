@@ -164,7 +164,7 @@ async fn main() -> Result<()> {
         let events_tx = tx.clone();
         tokio::spawn(async move {
             let stdin = tokio::io::stdin();
-            guard_docker::read_events(tokio::io::BufReader::new(stdin), |event| {
+            if let Err(e) = guard_docker::read_events(tokio::io::BufReader::new(stdin), |event| {
                 if let guard_docker::ContainerEvent::Die { exit_code, .. } = event {
                     let tx = events_tx.clone();
                     tokio::spawn(async move {
@@ -172,7 +172,13 @@ async fn main() -> Result<()> {
                     });
                 }
             })
-            .await;
+            .await
+            {
+                tracing::error!(
+                    error = %e,
+                    "docker event stream failed; container attribution is disabled"
+                );
+            }
         });
     }
     #[cfg(not(feature = "stdin-events"))]
