@@ -126,6 +126,13 @@ impl Metrics {
     /// Prometheus text exposition format (version 0.0.4).
     pub fn render(&self) -> String {
         let mut s = String::new();
+        s.push_str("# HELP z2m_guard_build_info Build version of the running guard, always 1.\n");
+        s.push_str("# TYPE z2m_guard_build_info gauge\n");
+        s.push_str(&format!(
+            "z2m_guard_build_info{{version=\"{}\"}} 1\n",
+            env!("CARGO_PKG_VERSION")
+        ));
+
         s.push_str("# HELP z2m_guard_window_active 1 while a suppression window is open.\n");
         s.push_str("# TYPE z2m_guard_window_active gauge\n");
         s.push_str(&format!(
@@ -296,6 +303,24 @@ mod tests {
 
         m.set_bridge_state_subscribed(false);
         assert!(m.render().contains("z2m_guard_bridge_state_subscribed 0"));
+    }
+
+    #[test]
+    fn build_info_exposes_the_package_version() {
+        let text = Metrics::new().render();
+        let expected = format!(
+            "z2m_guard_build_info{{version=\"{}\"}} 1",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(
+            text.contains("# TYPE z2m_guard_build_info gauge"),
+            "missing TYPE line for build_info: {text}"
+        );
+        assert!(
+            text.contains("# HELP z2m_guard_build_info "),
+            "missing HELP line for build_info: {text}"
+        );
+        assert!(text.contains(&expected), "expected {expected} in:\n{text}");
     }
 
     #[test]
