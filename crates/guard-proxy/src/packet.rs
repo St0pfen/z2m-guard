@@ -25,10 +25,16 @@ pub const PINGREQ: u8 = 12;
 pub const PINGRESP: u8 = 13;
 pub const DISCONNECT: u8 = 14;
 
+/// Largest packet body accepted. MQTT allows up to 256 MiB, but trusting an
+/// unauthenticated header for that much memory is a DoS; 4 MiB is ample for
+/// Zigbee2MQTT publishes.
+pub const MAX_PACKET_BYTES: usize = 4 * 1024 * 1024;
+
 /// Reads one complete MQTT packet, including its fixed header.
 ///
 /// Returns `Ok(None)` on a clean EOF *before* the first byte, which is how a
-/// client that closes between packets looks. A truncated packet is an error.
+/// client that closes between packets looks. A truncated packet, an overlong
+/// remaining-length varint, or a body above [`MAX_PACKET_BYTES`] is an error.
 pub async fn read_packet<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<Vec<u8>>> {
     let mut head = [0u8; 1];
     match r.read_exact(&mut head).await {
@@ -39,23 +45,45 @@ pub async fn read_packet<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<V
 
     let mut len_bytes = Vec::with_capacity(4);
     let mut remaining: usize = 0;
+    let mut complete = false;
     for i in 0..4 {
         let mut b = [0u8; 1];
         r.read_exact(&mut b).await?;
         len_bytes.push(b[0]);
         remaining |= ((b[0] & 0x7f) as usize) << (7 * i);
         if b[0] & 0x80 == 0 {
+            complete = true;
             break;
         }
     }
+    if !complete {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "malformed MQTT remaining length",
+        ));
+    }
+    if remaining > MAX_PACKET_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "MQTT packet exceeds the size limit",
+        ));
+    }
 
-    let mut body = vec![0u8; remaining];
-    r.read_exact(&mut body).await?;
-
-    let mut packet = Vec::with_capacity(1 + len_bytes.len() + remaining);
+    // Append the body as bytes actually arrive (bounded by `take`): a forged
+    // length must not trigger an up-front allocation of the announced size.
+    let mut packet = Vec::with_capacity(1 + len_bytes.len());
     packet.push(head[0]);
     packet.extend_from_slice(&len_bytes);
-    packet.extend_from_slice(&body);
+    let read = (&mut *r)
+        .take(remaining as u64)
+        .read_to_end(&mut packet)
+        .await?;
+    if read != remaining {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "truncated MQTT packet body",
+        ));
+    }
     Ok(Some(packet))
 }
 
@@ -564,6 +592,47 @@ mod tests {
         let (id, filters) = parse_subscribe_at(&pkt, 4).expect("subscribe");
         assert_eq!(id, 3);
         assert_eq!(filters, vec!["zigbee2mqtt/#", "homeassistant/status"]);
+    }
+
+    #[tokio::test]
+    async fn read_packet_reads_a_complete_packet() {
+        let mut input: &[u8] = &[0x30, 0x03, 1, 2, 3];
+        let pkt = read_packet(&mut input)
+            .await
+            .expect("read")
+            .expect("packet");
+        assert_eq!(pkt, vec![0x30, 0x03, 1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn read_packet_rejects_a_five_byte_remaining_length() {
+        let mut input: &[u8] = &[0x30, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F];
+        let err = read_packet(&mut input)
+            .await
+            .expect_err("must reject an overlong varint");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn read_packet_rejects_an_oversized_remaining_length_before_reading_the_body() {
+        // 8 MiB: above the cap and no body byte present. Must fail on the length,
+        // not block waiting for the body or allocate it up front.
+        let mut header = vec![0x30];
+        put_remaining_len(&mut header, 8 * 1024 * 1024);
+        let mut input: &[u8] = &header;
+        let err = read_packet(&mut input)
+            .await
+            .expect_err("must reject a length above the cap");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn read_packet_reports_a_truncated_body() {
+        let mut input: &[u8] = &[0x30, 0x05, 1, 2, 3];
+        let err = read_packet(&mut input)
+            .await
+            .expect_err("truncated body must be an error");
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]
