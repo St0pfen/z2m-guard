@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::AsyncWriteExt;
-use tokio::net::tcp::OwnedWriteHalf;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
@@ -119,29 +120,70 @@ async fn session(
     );
 
     // ---- relay ----------------------------------------------------------------
-    let (mut dr, mut dw) = down.into_split();
-    let (mut ur, mut uw) = up.into_split();
+    let (dr, mut dw) = down.into_split();
+    let (ur, mut uw) = up.into_split();
 
-    loop {
+    // `read_packet` consumes the socket incrementally and is not cancellation safe,
+    // so it must not be polled inside `select!`: when either branch completes, the
+    // other direction's half-read packet would be dropped and the stream desynced.
+    // Each direction reads whole packets in its own task and hands them over a
+    // channel, whose `recv()` is cancellation safe.
+    let (mut client_rx, client_reader) = spawn_reader(dr);
+    let (mut upstream_rx, upstream_reader) = spawn_reader(ur);
+
+    let outcome = loop {
         tokio::select! {
-            r = read_packet(&mut dr) => {
-                let pkt = match r { Ok(Some(p)) => p, Ok(None) => break, Err(e) => return Err(e) };
-                if !forward_client(pkt, level, settings, stats, dedupe, &mut uw, &mut dw).await? {
-                    break;
+            r = client_rx.recv() => match r {
+                Some(Ok(Some(pkt))) => match forward_client(
+                    pkt, level, settings, stats, dedupe, &mut uw, &mut dw,
+                ).await {
+                    Ok(true) => {}
+                    Ok(false) => break Ok(()),
+                    Err(e) => break Err(e),
+                },
+                Some(Ok(None)) | None => break Ok(()),
+                Some(Err(e)) => break Err(e),
+            },
+            r = upstream_rx.recv() => match r {
+                Some(Ok(Some(pkt))) => {
+                    let last = packet_type(&pkt) == DISCONNECT;
+                    if let Err(e) = dw.write_all(&pkt).await {
+                        break Err(e);
+                    }
+                    if last { break Ok(()); }
                 }
-            }
-            r = read_packet(&mut ur) => {
-                let pkt = match r { Ok(Some(p)) => p, Ok(None) => break, Err(e) => return Err(e) };
-                let last = packet_type(&pkt) == DISCONNECT;
-                dw.write_all(&pkt).await?;
-                if last { break; }
-            }
+                Some(Ok(None)) | None => break Ok(()),
+                Some(Err(e)) => break Err(e),
+            },
         }
-    }
+    };
 
+    client_reader.abort();
+    upstream_reader.abort();
     let _ = dw.shutdown().await;
     let _ = uw.shutdown().await;
-    Ok(())
+    outcome
+}
+
+/// Reads whole packets off one half of a session in a task of its own and sends
+/// each result down the channel, ending after EOF or the first error.
+fn spawn_reader(
+    mut r: OwnedReadHalf,
+) -> (
+    mpsc::Receiver<std::io::Result<Option<Vec<u8>>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (tx, rx) = mpsc::channel(16);
+    let handle = tokio::spawn(async move {
+        loop {
+            let result = read_packet(&mut r).await;
+            let done = !matches!(result, Ok(Some(_)));
+            if tx.send(result).await.is_err() || done {
+                break;
+            }
+        }
+    });
+    (rx, handle)
 }
 
 async fn read_or_none(s: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {

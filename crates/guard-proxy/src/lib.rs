@@ -389,6 +389,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn split_downstream_packet_survives_concurrent_upstream_traffic() {
+        // A downstream packet arrives in two TCP segments while an upstream packet
+        // completes in the other relay direction. `read_packet` is not cancellation
+        // safe, so a relay loop that polls it inside `select!` loses the bytes of
+        // the first segment and desyncs on the second.
+        let broker = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test fixture");
+        let upstream = broker.local_addr().expect("test fixture");
+        let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::channel::<(String, Vec<u8>)>(8);
+        tokio::spawn(async move {
+            let (mut sock, _) = broker.accept().await.expect("test fixture");
+            let connect = read_packet(&mut sock)
+                .await
+                .expect("test fixture")
+                .expect("test fixture");
+            let info = parse_connect(&connect).expect("test fixture");
+            sock.write_all(&build_connack(info.protocol_level, false, 0))
+                .await
+                .expect("test fixture");
+
+            let _ = trigger_rx.await;
+            sock.write_all(&publish_bytes(
+                "zigbee2mqtt/0x01/state",
+                b"from-broker",
+                None,
+                false,
+            ))
+            .await
+            .expect("test fixture");
+
+            while let Ok(Some(pkt)) = read_packet(&mut sock).await {
+                if packet_type(&pkt) == PUBLISH {
+                    let info = parse_publish(&pkt).expect("test fixture");
+                    let payload = publish_payload(&pkt, &info).to_vec();
+                    let _ = seen_tx.send((info.topic.clone(), payload)).await;
+                }
+            }
+        });
+
+        let (proxy, _stats) = proxy_for(upstream, vec!["zigbee2mqtt/#".into()]).await;
+        let mut client = TcpStream::connect(proxy).await.expect("test fixture");
+        client
+            .write_all(&connect_bytes(4))
+            .await
+            .expect("test fixture");
+        let _ = read_packet(&mut client).await.expect("test fixture");
+
+        let downstream = publish_bytes("zigbee2mqtt/0x01/state", br#"{"state":"ON"}"#, None, false);
+        let split = downstream.len() / 2;
+        client
+            .write_all(&downstream[..split])
+            .await
+            .expect("test fixture");
+        // Give the proxy time to consume the first segment and park mid-packet.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        trigger_tx.send(()).expect("trigger");
+        let from_broker = tokio::time::timeout(Duration::from_secs(2), read_packet(&mut client))
+            .await
+            .expect("upstream publish relayed")
+            .expect("test fixture")
+            .expect("test fixture");
+        assert_eq!(packet_type(&from_broker), PUBLISH);
+
+        client
+            .write_all(&downstream[split..])
+            .await
+            .expect("test fixture");
+
+        let got = tokio::time::timeout(Duration::from_secs(2), seen_rx.recv())
+            .await
+            .expect("forwarded publish arrived")
+            .expect("channel");
+        assert_eq!(got.0, "zigbee2mqtt/0x01/state");
+        assert_eq!(got.1, br#"{"state":"ON"}"#);
+    }
+
+    #[tokio::test]
     async fn non_retained_repeats_pass_through() {
         let broker = TcpListener::bind("127.0.0.1:0")
             .await
