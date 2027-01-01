@@ -4,7 +4,7 @@
 # cc-debian12 (glibc 2.36), so the resulting image died at startup with
 # "GLIBC_2.38 not found" on *both* architectures while the build itself succeeded.
 # Measured: objdump -T on the binary requires GLIBC_2.38, cc-debian12 ships 2.36.
-FROM rust:1.100-slim-bookworm AS build
+FROM rust:1.101-slim-bookworm AS build
 WORKDIR /src
 
 # Optional cargo features for the shipped binary. Empty by default, so the plain
